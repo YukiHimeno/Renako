@@ -3,12 +3,39 @@ package renako.core.grid
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.round
 
+@Serializable
+enum class GridDataSourceKind {
+    CSV_FILE,
+    HTTP_URL,
+}
+
+@Serializable
+data class GridDataSource(
+    val id: String,
+    val name: String,
+    val kind: GridDataSourceKind,
+    val sourceRef: String,
+    val lastRefreshedAt: Long = 0L,
+)
+
+data class FormulaReference(
+    val token: String,          // e.g. "D2:D4" or "B2"
+    val cells: List<String>,    // expanded uppercase addresses
+    val colorIndex: Int,
+)
+
 /**
- * 算表 (Grid) — Excel-style spreadsheet document with formula support.
+ * 算表 (Grid) — Excel/GridCraft-style spreadsheet document with formula & data source support.
  */
 @Serializable
 data class GridDocument(
@@ -16,6 +43,7 @@ data class GridDocument(
     val colCount: Int = 12,
     val cells: Map<String, String> = emptyMap(), // key like "A1", value raw string or "=SUM(A1:A5)"
     val columnWidths: Map<Int, Float> = emptyMap(),
+    val dataSources: List<GridDataSource> = emptyList(),
 )
 
 sealed class CellValue {
@@ -121,6 +149,36 @@ class FormulaEngine(
     fun evaluateAll(): Map<String, CellValue> {
         cells.keys.forEach { evaluate(it) }
         return cache.toMap()
+    }
+
+    companion object {
+        private val refTokenRegex = Regex("(?<![A-Za-z0-9_])([A-Za-z]+[1-9][0-9]*(?::[A-Za-z]+[1-9][0-9]*)?)(?![A-Za-z0-9_(])")
+
+        /**
+         * Extracts all cell & range precedents referenced by a formula string (e.g. `=SUM(D2:D4)+B2`)
+         * for GridCraft/Excel-style colored formula source highlighting.
+         */
+        fun extractPrecedents(rawFormula: String): List<FormulaReference> {
+            val trimmed = rawFormula.trim()
+            if (!trimmed.startsWith("=")) return emptyList()
+            // Strip string literals so text inside quotes is never mistaken for a cell reference
+            val stripped = trimmed.substring(1).replace(Regex("\"[^\"]*\""), "\"\"")
+            val seen = linkedMapOf<String, FormulaReference>()
+            var colorIdx = 0
+            for (m in refTokenRegex.findAll(stripped)) {
+                val token = m.groupValues[1].uppercase()
+                if (token in seen) continue
+                val expanded = if (token.contains(":")) {
+                    CellCoord.expandRange(token)
+                } else {
+                    if (CellCoord.parseAddress(token) != null) listOf(token) else emptyList()
+                }
+                if (expanded.isNotEmpty()) {
+                    seen[token] = FormulaReference(token = token, cells = expanded, colorIndex = colorIdx++)
+                }
+            }
+            return seen.values.toList()
+        }
     }
 
     private fun evaluateInternal(address: String, visiting: MutableSet<String>): CellValue {
@@ -546,5 +604,118 @@ object GridCodec {
             sb.appendLine(rowVals.joinToString(","))
         }
         return sb.toString()
+    }
+
+    fun importCsv(csvText: String): GridDocument {
+        val rows = parseCsvRows(csvText)
+        val cells = linkedMapOf<String, String>()
+        var maxCols = 0
+        rows.forEachIndexed { r, row ->
+            if (row.size > maxCols) maxCols = row.size
+            row.forEachIndexed { c, value ->
+                val clean = value.trim()
+                if (clean.isNotEmpty()) {
+                    cells[CellCoord.toAddress(r, c)] = clean
+                }
+            }
+        }
+        return GridDocument(
+            rowCount = maxOf(30, rows.size + 5),
+            colCount = maxOf(12, maxCols + 2),
+            cells = cells,
+        )
+    }
+
+    private fun parseCsvRows(text: String): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        val currentRow = mutableListOf<String>()
+        val cell = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            when {
+                inQuotes -> {
+                    if (ch == '"') {
+                        if (i + 1 < text.length && text[i + 1] == '"') {
+                            cell.append('"')
+                            i++
+                        } else {
+                            inQuotes = false
+                        }
+                    } else {
+                        cell.append(ch)
+                    }
+                }
+                ch == '"' -> inQuotes = true
+                ch == ',' || ch == '\t' -> {
+                    currentRow.add(cell.toString())
+                    cell.clear()
+                }
+                ch == '\r' -> Unit
+                ch == '\n' -> {
+                    currentRow.add(cell.toString())
+                    cell.clear()
+                    if (currentRow.any { it.isNotBlank() }) rows.add(currentRow.toList())
+                    currentRow.clear()
+                }
+                else -> cell.append(ch)
+            }
+            i++
+        }
+        if (cell.isNotEmpty() || currentRow.isNotEmpty()) {
+            currentRow.add(cell.toString())
+            if (currentRow.any { it.isNotBlank() }) rows.add(currentRow.toList())
+        }
+        return rows
+    }
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    fun fetchUrlDataSource(url: String): Result<GridDocument> = runCatching {
+        val req = Request.Builder().url(url).get().build()
+        val body = httpClient.newCall(req).execute().use { resp ->
+            check(resp.code in 200..299) { "HTTP ${resp.code}" }
+            resp.body?.string().orEmpty()
+        }
+        val trimmed = body.trim()
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+            val parsed = json.parseToJsonElement(trimmed)
+            val arr = when (parsed) {
+                is JsonArray -> parsed
+                is JsonObject -> parsed.values.firstOrNull { it is JsonArray } as? JsonArray
+                    ?: JsonArray(listOf(parsed))
+                else -> error("不支持的 JSON 格式")
+            }
+            val headers = linkedSetOf<String>()
+            val objRows = arr.mapNotNull { it as? JsonObject }
+            objRows.forEach { obj -> headers.addAll(obj.keys) }
+            val headerList = headers.toList()
+            val cells = linkedMapOf<String, String>()
+            headerList.forEachIndexed { c, h -> cells[CellCoord.toAddress(0, c)] = h }
+            objRows.forEachIndexed { idx, obj ->
+                val r = idx + 1
+                headerList.forEachIndexed { c, h ->
+                    val v = obj[h]
+                    val str = when (v) {
+                        is JsonPrimitive -> v.content
+                        null -> ""
+                        else -> v.toString()
+                    }
+                    if (str.isNotEmpty()) cells[CellCoord.toAddress(r, c)] = str
+                }
+            }
+            GridDocument(
+                rowCount = maxOf(30, objRows.size + 6),
+                colCount = maxOf(12, headerList.size + 2),
+                cells = cells,
+            )
+        } else {
+            importCsv(body)
+        }
     }
 }

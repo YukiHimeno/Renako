@@ -18,7 +18,10 @@ import renako.core.canvas.ExcalidrawDocument
 import renako.core.canvas.PdfCanvasPage
 import renako.core.crdt.AutomergeVaultRepository
 import renako.core.grid.GridCodec
+import renako.core.grid.GridDataSource
+import renako.core.grid.GridDataSourceKind
 import renako.core.grid.GridDocument
+import renako.core.mcp.RenakoMcpServer
 import renako.core.model.NoteSummary
 import renako.core.model.NoteType
 import renako.core.sync.RemoteStorageBackend
@@ -41,11 +44,13 @@ data class UiPrefs(
     val liquidGlassEnabled: Boolean = false,
     val scrollEdgeBlurEnabled: Boolean = false,
     val showExplorer: Boolean = true,
-    val showInspector: Boolean = true,
+    val showInspector: Boolean = false,
     val accentColorMode: String = "DEFAULT", // DEFAULT, SYSTEM, CUSTOM
     val customAccentHex: String = "#4F46E5",
     val uiFont: String = "DEFAULT", // DEFAULT, SANS, SERIF, MONO, or system font name
     val contentFont: String = "DEFAULT",
+    val mcpEnabled: Boolean = false,
+    val mcpPort: Int = 38471,
 )
 
 enum class CloudSyncStatus {
@@ -101,6 +106,28 @@ class RenakoAppState(
     var customAccentHex by mutableStateOf(initialPrefs.customAccentHex)
     var uiFont by mutableStateOf(initialPrefs.uiFont)
     var contentFont by mutableStateOf(initialPrefs.contentFont)
+    var mcpEnabled by mutableStateOf(initialPrefs.mcpEnabled)
+    var mcpPort by mutableStateOf(initialPrefs.mcpPort)
+    var mcpRunning by mutableStateOf(false)
+        private set
+    var mcpEndpointUrl by mutableStateOf<String?>(null)
+        private set
+    var mcpError by mutableStateOf<String?>(null)
+        private set
+
+    private val mcpServer = RenakoMcpServer(repository) {
+        scope.launch(Dispatchers.Main) {
+            reloadNotes()
+            markDirtyAndAutoPush(index = true)
+        }
+    }
+
+    // Folder tree & TOC jump state
+    var expandedFolders by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var movingNoteId by mutableStateOf<String?>(null)
+    var jumpToLineRequest by mutableStateOf<Pair<Int, Long>?>(null)
+        private set
 
     // Update checker state
     var updateInfo by mutableStateOf<UpdateCheckResult?>(null)
@@ -125,6 +152,8 @@ class RenakoAppState(
             customAccentHex = customAccentHex,
             uiFont = uiFont,
             contentFont = contentFont,
+            mcpEnabled = mcpEnabled,
+            mcpPort = mcpPort,
         )
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -211,9 +240,63 @@ class RenakoAppState(
         repository.seedDemoNotesIfEmpty()
         notes = repository.listNotes()
         casBlobCount = repository.cas.listHashes().size
+        expandedFolders = notes.mapNotNull { it.meta.folder.takeIf(String::isNotBlank) }.toSet()
         val initial = notes.firstOrNull { it.meta.type == NoteType.FOLIO } ?: notes.firstOrNull()
         initial?.let { selectNote(it.meta.id) }
         restartAutoSyncLoop()
+        if (mcpEnabled) {
+            applyMcpServerState(true, mcpPort)
+        }
+    }
+
+    fun applyMcpServerState(enabled: Boolean, port: Int) {
+        val safePort = port.coerceIn(1024, 65535)
+        mcpEnabled = enabled
+        mcpPort = safePort
+        saveUiPrefs()
+        scope.launch(Dispatchers.IO) {
+            if (!enabled) {
+                mcpServer.stop()
+                withContext(Dispatchers.Main) {
+                    mcpRunning = false
+                    mcpEndpointUrl = null
+                    mcpError = null
+                }
+            } else {
+                val res = mcpServer.start(safePort)
+                withContext(Dispatchers.Main) {
+                    res.fold(
+                        onSuccess = { url ->
+                            mcpRunning = true
+                            mcpEndpointUrl = url
+                            mcpError = null
+                        },
+                        onFailure = { err ->
+                            mcpRunning = false
+                            mcpEndpointUrl = null
+                            mcpError = err.message ?: "当前平台不支持内置 HTTP MCP 服务"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleFolder(folder: String) {
+        expandedFolders = if (folder in expandedFolders) expandedFolders - folder else expandedFolders + folder
+    }
+
+    fun moveNoteToFolder(noteId: String, folder: String) {
+        flushPendingSave()
+        val clean = folder.trim().trim('/')
+        repository.moveNoteToFolder(noteId, clean)
+        if (clean.isNotEmpty()) expandedFolders = expandedFolders + clean
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun jumpToHeadingLine(lineIndex: Int) {
+        jumpToLineRequest = lineIndex to System.nanoTime()
     }
 
     val filteredNotes: List<NoteSummary>
@@ -249,6 +332,7 @@ class RenakoAppState(
     fun shutdown() {
         autoPushJob?.cancel()
         autoSyncLoopJob?.cancel()
+        mcpServer.stop()
         flushPendingSave()
     }
 
@@ -484,9 +568,11 @@ class RenakoAppState(
         }
     }
 
-    fun createNote(type: NoteType, title: String) {
+    fun createNote(type: NoteType, title: String, folder: String = "") {
         flushPendingSave()
-        val meta = repository.createNote(type, title)
+        val cleanFolder = folder.trim().trim('/')
+        val meta = repository.createNote(type, title, cleanFolder)
+        if (cleanFolder.isNotEmpty()) expandedFolders = expandedFolders + cleanFolder
         reloadNotes()
         selectNote(meta.id)
         markDirtyAndAutoPush(noteId = meta.id, index = true)
@@ -560,6 +646,100 @@ class RenakoAppState(
         scheduleAsyncSave(noteId = id) {
             repository.updateGridDocument(id, updated)
         }
+    }
+
+    fun updateGridDocument(updated: GridDocument) {
+        val id = selectedNoteId ?: return
+        activeGridDoc = updated
+        scheduleAsyncSave(noteId = id) {
+            repository.updateGridDocument(id, updated)
+        }
+    }
+
+    fun importCsvIntoGrid() {
+        val id = selectedNoteId ?: return
+        scope.launch {
+            val picked = PlatformBridge.pickFile("导入 CSV 数据源", listOf("csv", "tsv", "txt"))
+                ?: return@launch
+            val parsed = withContext(Dispatchers.Default) {
+                GridCodec.importCsv(picked.bytes.decodeToString())
+            }
+            val ds = GridDataSource(
+                id = "ds-${UUID.randomUUID().toString().take(8)}",
+                name = picked.fileName,
+                kind = GridDataSourceKind.CSV_FILE,
+                sourceRef = picked.fileName,
+                lastRefreshedAt = System.currentTimeMillis(),
+            )
+            val mergedCells = activeGridDoc.cells + parsed.cells
+            val updated = activeGridDoc.copy(
+                rowCount = maxOf(activeGridDoc.rowCount, parsed.rowCount),
+                colCount = maxOf(activeGridDoc.colCount, parsed.colCount),
+                cells = mergedCells,
+                dataSources = activeGridDoc.dataSources + ds,
+            )
+            updateGridDocument(updated)
+            notify("已导入 CSV 数据源", "${picked.fileName} (${parsed.cells.size} 格)")
+        }
+    }
+
+    fun addUrlDataSourceToGrid(name: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                GridCodec.fetchUrlDataSource(cleanUrl)
+            }
+            res.fold(
+                onSuccess = { parsed ->
+                    val ds = GridDataSource(
+                        id = "ds-${UUID.randomUUID().toString().take(8)}",
+                        name = name.ifBlank { cleanUrl.substringAfterLast('/').ifBlank { "URL 数据源" } },
+                        kind = GridDataSourceKind.HTTP_URL,
+                        sourceRef = cleanUrl,
+                        lastRefreshedAt = System.currentTimeMillis(),
+                    )
+                    val updated = activeGridDoc.copy(
+                        rowCount = maxOf(activeGridDoc.rowCount, parsed.rowCount),
+                        colCount = maxOf(activeGridDoc.colCount, parsed.colCount),
+                        cells = activeGridDoc.cells + parsed.cells,
+                        dataSources = activeGridDoc.dataSources + ds,
+                    )
+                    updateGridDocument(updated)
+                    notify("数据源加载成功", "${ds.name} (${parsed.cells.size} 格)")
+                },
+                onFailure = { err ->
+                    notify("数据源加载失败", err.message)
+                },
+            )
+        }
+    }
+
+    fun refreshGridDataSource(ds: GridDataSource) {
+        if (ds.kind != GridDataSourceKind.HTTP_URL) return
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { GridCodec.fetchUrlDataSource(ds.sourceRef) }
+            res.fold(
+                onSuccess = { parsed ->
+                    val updatedSources = activeGridDoc.dataSources.map {
+                        if (it.id == ds.id) it.copy(lastRefreshedAt = System.currentTimeMillis()) else it
+                    }
+                    val updated = activeGridDoc.copy(
+                        rowCount = maxOf(activeGridDoc.rowCount, parsed.rowCount),
+                        colCount = maxOf(activeGridDoc.colCount, parsed.colCount),
+                        cells = activeGridDoc.cells + parsed.cells,
+                        dataSources = updatedSources,
+                    )
+                    updateGridDocument(updated)
+                    notify("已刷新数据源", ds.name)
+                },
+                onFailure = { err -> notify("刷新失败", err.message) },
+            )
+        }
+    }
+
+    fun removeGridDataSource(dsId: String) {
+        updateGridDocument(activeGridDoc.copy(dataSources = activeGridDoc.dataSources.filterNot { it.id == dsId }))
     }
 
     fun navigateByWikilink(targetTitle: String) {

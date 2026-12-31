@@ -386,4 +386,39 @@ class RenakoCoreTest {
         assertEquals(0, renako.core.update.RenakoUpdateChecker.compareSemver("v1.0.0", "1.0.0"))
         assertTrue(renako.core.update.RenakoUpdateChecker.compareSemver("0.9.9", "1.0.0") < 0)
     }
+
+    @Test
+    fun `mcp server folders grid csv import and formula precedents work`(@TempDir tempDir: File) {
+        val repo = AutomergeVaultRepository(File(tempDir, "mcpVault"))
+        var mutated = 0
+        val mcp = renako.core.mcp.RenakoMcpServer(repo) { mutated++ }
+
+        val initResp = mcp.handleJsonRpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""")
+        assertNotNull(initResp)
+        assertTrue(initResp.toString().contains("renako-mcp"))
+
+        val createResp = mcp.handleJsonRpc(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_note","arguments":{"type":"FOLIO","title":"AI Note","folder":"工作","content":"# Hello from AI"}}}"""
+        )
+        assertNotNull(createResp)
+        assertTrue(createResp.toString().contains("AI Note"))
+        assertEquals(1, mutated)
+
+        val notes = repo.listNotes()
+        assertEquals(1, notes.size)
+        assertEquals("工作", notes.first().meta.folder)
+        assertEquals("# Hello from AI", repo.readFolioContent(notes.first().meta.id))
+
+        repo.moveNoteToFolder(notes.first().meta.id, "归档")
+        assertEquals("归档", repo.getNoteMeta(notes.first().meta.id)?.folder)
+
+        // Grid CSV import & Formula precedent extraction
+        val csvDoc = renako.core.grid.GridCodec.importCsv("Name,Price,Qty\nApple,10,3\nBanana,5,4\n")
+        assertEquals("Apple", csvDoc.cells["A2"])
+        assertEquals("10", csvDoc.cells["B2"])
+
+        val refs = FormulaEngine.extractPrecedents("=SUM(D2:D4) + B2 * C2")
+        assertEquals(listOf("D2:D4", "B2", "C2"), refs.map { it.token })
+        assertEquals(listOf("D2", "D3", "D4"), refs[0].cells)
+    }
 }

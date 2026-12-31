@@ -18,8 +18,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -213,8 +216,8 @@ fun RenakoApp(
         NewNoteDialog(
             visible = state.showNewNoteDialog,
             onDismiss = { state.showNewNoteDialog = false },
-            onCreate = { type, title ->
-                state.createNote(type, title)
+            onCreate = { type, title, folder ->
+                state.createNote(type, title, folder)
                 state.showNewNoteDialog = false
             },
         )
@@ -228,6 +231,16 @@ fun RenakoApp(
             },
         )
 
+        MoveFolderDialog(
+            note = state.notes.firstOrNull { it.meta.id == state.movingNoteId },
+            existingFolders = state.notes.mapNotNull { it.meta.folder.takeIf(String::isNotBlank) }.distinct().sorted(),
+            onDismiss = { state.movingNoteId = null },
+            onMove = { id, folder ->
+                state.moveNoteToFolder(id, folder)
+                state.movingNoteId = null
+            },
+        )
+
         SettingsDialog(
             visible = state.showSettingsDialog,
             darkMode = state.darkMode,
@@ -238,6 +251,11 @@ fun RenakoApp(
             uiFont = state.uiFont,
             contentFont = state.contentFont,
             syncBackendSummary = syncSummary,
+            mcpEnabled = state.mcpEnabled,
+            mcpPort = state.mcpPort,
+            mcpRunning = state.mcpRunning,
+            mcpEndpointUrl = state.mcpEndpointUrl,
+            mcpError = state.mcpError,
             updateInfo = state.updateInfo,
             isCheckingUpdate = state.isCheckingUpdate,
             updateCheckError = state.updateCheckError,
@@ -249,6 +267,7 @@ fun RenakoApp(
             onUiFontChange = { state.uiFont = it; state.saveUiPrefs() },
             onContentFontChange = { state.contentFont = it; state.saveUiPrefs() },
             onOpenSyncSettings = { state.showSyncDialog = true },
+            onMcpSettingsChange = { enabled, port -> state.applyMcpServerState(enabled, port) },
             onCheckForUpdates = { state.checkForUpdates(silent = false) },
             onOpenReleaseUrl = { url -> PlatformBridge.openUrl(url) },
             onDismiss = { state.showSettingsDialog = false },
@@ -302,9 +321,6 @@ private fun ObsidianDesktopWorkspace(
                     iconName = syncStatusIcon(state.cloudSyncStatus),
                     active = state.cloudSyncStatus == CloudSyncStatus.SYNCING || state.cloudSyncStatus == CloudSyncStatus.PENDING,
                 ) { state.syncNow() }
-                if (allowInspectorByDefault) {
-                    RibbonIconButton("panel-right", active = state.showInspector) { state.showInspector = !state.showInspector; state.saveUiPrefs() }
-                }
                 RibbonIconButton("settings", active = state.showSettingsDialog) { state.showSettingsDialog = true }
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(border))
@@ -325,27 +341,30 @@ private fun ObsidianDesktopWorkspace(
                 }
             }
 
-            // 3. Center Multi-Tab Document Workspace
+            // 3. Center Multi-Tab Document Workspace (Inspector demoted inside active note pane!)
             MochiMaterialsScope(MochiMaterials()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight().background(colors.surfaceContainerLowest)) {
-                    ObsidianTabBar(state = state)
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(border))
-                    ActiveNoteEditorHost(state = state, modifier = Modifier.weight(1f).fillMaxWidth())
-                }
-            }
-
-            // 4. Right Collapsible Obsidian Inspector (Mochi spring + motionScheme)
-            AnimatedVisibility(
-                visible = inspectorVisible,
-                enter = expandHorizontally(animationSpec = MochiSprings.smooth()) + fadeIn(animationSpec = motion.fastEffects),
-                exit = shrinkHorizontally(animationSpec = MochiSprings.smooth()) + fadeOut(animationSpec = motion.fastEffects),
-            ) {
-                Row(modifier = Modifier.fillMaxHeight()) {
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(border))
-                    ObsidianRightInspector(
+                    ObsidianTabBar(
                         state = state,
-                        modifier = Modifier.width(232.dp).fillMaxHeight().background(colors.surfaceContainerLow),
+                        showInspectorToggle = allowInspectorByDefault,
                     )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(border))
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        ActiveNoteEditorHost(state = state, modifier = Modifier.weight(1f).fillMaxHeight())
+                        AnimatedVisibility(
+                            visible = inspectorVisible,
+                            enter = expandHorizontally(animationSpec = MochiSprings.smooth()) + fadeIn(animationSpec = motion.fastEffects),
+                            exit = shrinkHorizontally(animationSpec = MochiSprings.smooth()) + fadeOut(animationSpec = motion.fastEffects),
+                        ) {
+                            Row(modifier = Modifier.fillMaxHeight()) {
+                                Box(Modifier.width(1.dp).fillMaxHeight().background(border))
+                                ObsidianRightInspector(
+                                    state = state,
+                                    modifier = Modifier.width(216.dp).fillMaxHeight().background(colors.surfaceContainerLow),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -395,34 +414,47 @@ private fun MobileMochiWorkspace(
             NoteExplorerColumn(
                 state = state,
                 onNoteClicked = { sidebarState.close() },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.surfaceContainerLow)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             )
         },
         content = {
             MochiMaterialsScope(MochiMaterials()) {
-                Column(modifier = Modifier.fillMaxSize().background(colors.surfaceContainerLowest)) {
-                    Row(
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.surfaceContainerLowest)
+                        .navigationBarsPadding()
+                        .imePadding(),
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
                             .background(colors.surfaceContainerLow)
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .statusBarsPadding(),
                     ) {
-                        RibbonIconButton("panel-left", active = sidebarState.isOpen) { sidebarState.toggle() }
-                        BasicText(
-                            text = state.selectedNote?.meta?.title ?: "Renako",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = textStyles.titleSmall.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.weight(1f),
-                        )
-                        RibbonIconButton(
-                            iconName = syncStatusIcon(state.cloudSyncStatus),
-                            active = state.cloudSyncStatus == CloudSyncStatus.SYNCING || state.cloudSyncStatus == CloudSyncStatus.PENDING,
-                        ) { state.syncNow() }
-                        RibbonIconButton("settings", active = state.showSettingsDialog) { state.showSettingsDialog = true }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RibbonIconButton("menu", active = sidebarState.isOpen) { sidebarState.toggle() }
+                            BasicText(
+                                text = state.selectedNote?.meta?.title ?: "Renako",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = textStyles.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CloudSyncStatusPill(status = state.cloudSyncStatus, onClick = { state.syncNow() })
+                            RibbonIconButton("settings", active = state.showSettingsDialog) { state.showSettingsDialog = true }
+                        }
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(border))
                     ActiveNoteEditorHost(state = state, modifier = Modifier.weight(1f).fillMaxWidth())
@@ -482,6 +514,7 @@ private fun NoteExplorerColumn(
                             onNoteClicked()
                         },
                         onRename = { state.renamingNoteId = item.meta.id },
+                        onMoveFolder = { state.movingNoteId = item.meta.id },
                         onTogglePin = { state.togglePin(item.meta.id) },
                         onExport = { state.exportNote(item.meta.id) },
                         onDelete = { state.deleteNote(item.meta.id) },
@@ -489,8 +522,70 @@ private fun NoteExplorerColumn(
                 }
             }
 
-            item { MochiSidebarSectionHeader("文件列表 (${regular.size})") }
-            items(regular, key = { it.meta.id }) { item ->
+            // Collapsible Folder Tree
+            val byFolder = regular.filter { it.meta.folder.isNotBlank() }.groupBy { it.meta.folder }.toSortedMap()
+            val rootNotes = regular.filter { it.meta.folder.isBlank() }
+
+            if (byFolder.isNotEmpty()) {
+                item { MochiSidebarSectionHeader("文件夹 (${byFolder.size})") }
+                byFolder.forEach { (folderName, folderNotes) ->
+                    val expanded = folderName in state.expandedFolders
+                    item(key = "folder-$folderName") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { state.toggleFolder(folderName) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MochiLucideIcon(
+                                name = if (expanded) "chevron-down" else "chevron-right",
+                                size = 13.dp,
+                                tint = colors.onSurfaceVariant,
+                            )
+                            MochiLucideIcon(
+                                name = if (expanded) "folder-open" else "folder",
+                                size = 15.dp,
+                                tint = colors.primary,
+                            )
+                            BasicText(
+                                text = "$folderName (${folderNotes.size})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MochiTheme.textStyles.labelMedium.copy(
+                                    color = colors.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (expanded) {
+                        items(folderNotes, key = { "f-${it.meta.id}" }) { item ->
+                            Box(modifier = Modifier.padding(start = 16.dp)) {
+                                NoteExplorerRowWithContextMenu(
+                                    item = item,
+                                    selected = item.meta.id == state.selectedNoteId,
+                                    blurBackdrop = state.liquidGlassEnabled,
+                                    onSelect = {
+                                        state.selectNote(item.meta.id)
+                                        onNoteClicked()
+                                    },
+                                    onRename = { state.renamingNoteId = item.meta.id },
+                                    onMoveFolder = { state.movingNoteId = item.meta.id },
+                                    onTogglePin = { state.togglePin(item.meta.id) },
+                                    onExport = { state.exportNote(item.meta.id) },
+                                    onDelete = { state.deleteNote(item.meta.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { MochiSidebarSectionHeader("笔记 (${rootNotes.size})") }
+            items(rootNotes, key = { it.meta.id }) { item ->
                 NoteExplorerRowWithContextMenu(
                     item = item,
                     selected = item.meta.id == state.selectedNoteId,
@@ -500,6 +595,7 @@ private fun NoteExplorerColumn(
                         onNoteClicked()
                     },
                     onRename = { state.renamingNoteId = item.meta.id },
+                    onMoveFolder = { state.movingNoteId = item.meta.id },
                     onTogglePin = { state.togglePin(item.meta.id) },
                     onExport = { state.exportNote(item.meta.id) },
                     onDelete = { state.deleteNote(item.meta.id) },
@@ -516,6 +612,7 @@ private fun NoteExplorerRowWithContextMenu(
     blurBackdrop: Boolean,
     onSelect: () -> Unit,
     onRename: () -> Unit,
+    onMoveFolder: () -> Unit,
     onTogglePin: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -526,6 +623,10 @@ private fun NoteExplorerRowWithContextMenu(
             MochiItem(
                 label = "重命名",
                 icon = { tint -> MochiLucideIcon(name = "pencil", size = 15.dp, tint = tint) },
+            ),
+            MochiItem(
+                label = "移动到文件夹",
+                icon = { tint -> MochiLucideIcon(name = "folder-input", size = 15.dp, tint = tint) },
             ),
             MochiItem(
                 label = if (item.meta.pinned) "取消置顶" else "置顶笔记",
@@ -550,9 +651,10 @@ private fun NoteExplorerRowWithContextMenu(
         onItemClick = { index ->
             when (index) {
                 0 -> onRename()
-                1 -> onTogglePin()
-                2 -> onExport()
-                3 -> onDelete()
+                1 -> onMoveFolder()
+                2 -> onTogglePin()
+                3 -> onExport()
+                4 -> onDelete()
             }
         },
     ) {
@@ -572,7 +674,10 @@ private fun NoteExplorerRowWithContextMenu(
 }
 
 @Composable
-private fun ObsidianTabBar(state: RenakoAppState) {
+private fun ObsidianTabBar(
+    state: RenakoAppState,
+    showInspectorToggle: Boolean = true,
+) {
     val colors = MochiTheme.colorScheme
     val shapes = MochiTheme.shapes
     val textStyles = MochiTheme.textStyles
@@ -583,44 +688,59 @@ private fun ObsidianTabBar(state: RenakoAppState) {
             .fillMaxWidth()
             .height(38.dp)
             .background(colors.surfaceContainerLow)
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        tabs.forEach { tab ->
-            val active = tab.meta.id == state.selectedNoteId
-            Row(
-                modifier = Modifier
-                    .clip(shapes.small)
-                    .background(if (active) colors.surfaceContainerLowest else Color.Transparent)
-                    .clickable { state.selectNote(tab.meta.id) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                MochiLucideIcon(
-                    name = noteTypeIconName(tab.meta.type),
-                    size = 13.dp,
-                    tint = if (active) colors.primary else colors.onSurfaceVariant,
-                )
-                BasicText(
-                    text = tab.meta.title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = textStyles.labelMedium.copy(
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (active) colors.onSurface else colors.onSurfaceVariant,
-                    ),
-                )
-                Box(
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                val active = tab.meta.id == state.selectedNoteId
+                Row(
                     modifier = Modifier
-                        .clip(shapes.extraSmall)
-                        .clickable { state.closeTab(tab.meta.id) }
-                        .padding(2.dp),
+                        .clip(shapes.small)
+                        .background(if (active) colors.surfaceContainerLowest else Color.Transparent)
+                        .clickable { state.selectNote(tab.meta.id) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    MochiLucideIcon(name = "x", size = 12.dp, tint = colors.onSurfaceVariant)
+                    MochiLucideIcon(
+                        name = noteTypeIconName(tab.meta.type),
+                        size = 13.dp,
+                        tint = if (active) colors.primary else colors.onSurfaceVariant,
+                    )
+                    BasicText(
+                        text = tab.meta.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = textStyles.labelMedium.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) colors.onSurface else colors.onSurfaceVariant,
+                        ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(shapes.extraSmall)
+                            .clickable { state.closeTab(tab.meta.id) }
+                            .padding(2.dp),
+                    ) {
+                        MochiLucideIcon(name = "x", size = 12.dp, tint = colors.onSurfaceVariant)
+                    }
                 }
+            }
+        }
+        if (showInspectorToggle) {
+            MochiIconButton(onClick = { state.showInspector = !state.showInspector; state.saveUiPrefs() }) {
+                MochiLucideIcon(
+                    name = "panel-right",
+                    size = 15.dp,
+                    tint = if (state.showInspector) colors.primary else colors.onSurfaceVariant,
+                )
             }
         }
     }
@@ -664,7 +784,11 @@ private fun ObsidianRightInspector(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = textStyles.bodySmall.copy(color = colors.onSurface),
-                        modifier = Modifier.padding(start = ((h.level - 1) * 8).dp, top = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MochiTheme.shapes.extraSmall)
+                            .clickable { state.jumpToHeadingLine(h.lineIndex) }
+                            .padding(start = ((h.level - 1) * 8).dp, top = 3.dp, bottom = 3.dp, end = 4.dp),
                     )
                 }
             }
@@ -743,6 +867,7 @@ private fun ActiveNoteEditorHost(state: RenakoAppState, modifier: Modifier = Mod
                 onInsertImage = { state.importImageIntoFolio() },
                 onExportMarkdown = { state.exportNote() },
                 contentFontFamily = contentFontFamily,
+                jumpToLineRequest = state.jumpToLineRequest,
                 modifier = modifier,
             )
         }
@@ -761,7 +886,10 @@ private fun ActiveNoteEditorHost(state: RenakoAppState, modifier: Modifier = Mod
             document = state.activeGridDoc,
             onCellChange = { addr, value -> state.updateGridCell(addr, value) },
             onResize = { r, c -> state.updateGridSize(r, c) },
-            onExportCsv = { state.exportNote() },
+            onImportCsv = { state.importCsvIntoGrid() },
+            onAddUrlDataSource = { name, url -> state.addUrlDataSourceToGrid(name, url) },
+            onRefreshDataSource = { ds -> state.refreshGridDataSource(ds) },
+            onRemoveDataSource = { dsId -> state.removeGridDataSource(dsId) },
             modifier = modifier,
         )
     }
@@ -813,10 +941,59 @@ private fun RenameNoteDialog(
 }
 
 @Composable
+private fun MoveFolderDialog(
+    note: NoteSummary?,
+    existingFolders: List<String>,
+    onDismiss: () -> Unit,
+    onMove: (String, String) -> Unit,
+) {
+    val colors = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    var folderDraft by remember(note?.meta?.id) { mutableStateOf(note?.meta?.folder.orEmpty()) }
+    MochiDialog(
+        visible = note != null,
+        onDismissRequest = onDismiss,
+        title = "移动到文件夹",
+        actions = persistentListOf(
+            MochiDialogAction(label = "取消", role = MochiDialogActionRole.Cancel, onClick = onDismiss),
+            MochiDialogAction(
+                label = "确定",
+                role = MochiDialogActionRole.Primary,
+                onClick = { note?.let { onMove(it.meta.id, folderDraft) } },
+            ),
+        ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MochiDialogTextField(
+                value = folderDraft,
+                onValueChange = { folderDraft = it },
+                placeholder = "输入文件夹名（留空移回根目录）",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (existingFolders.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    existingFolders.forEach { f ->
+                        MochiChip(
+                            label = f,
+                            selected = folderDraft == f,
+                            onClick = { folderDraft = f },
+                        )
+                    }
+                }
+            }
+            BasicText("提示：输入新名称即可自动创建文件夹", style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
+        }
+    }
+}
+
+@Composable
 private fun NewNoteDialog(
     visible: Boolean,
     onDismiss: () -> Unit,
-    onCreate: (NoteType, String) -> Unit,
+    onCreate: (NoteType, String, String) -> Unit,
 ) {
     val colors = MochiTheme.colorScheme
     val textStyles = MochiTheme.textStyles
@@ -824,6 +1001,7 @@ private fun NewNoteDialog(
     val typeLabels = remember { persistentListOf("笺纸", "绘板", "算表") }
     var selectedIdx by remember(visible) { mutableStateOf(0) }
     var title by remember(visible) { mutableStateOf("") }
+    var folder by remember(visible) { mutableStateOf("") }
     val selectedType = typeEntries[selectedIdx]
 
     MochiDialog(
@@ -835,7 +1013,7 @@ private fun NewNoteDialog(
             MochiDialogAction(
                 label = "创建",
                 role = MochiDialogActionRole.Primary,
-                onClick = { onCreate(selectedType, title) },
+                onClick = { onCreate(selectedType, title, folder) },
             ),
         ),
     ) {
@@ -851,9 +1029,9 @@ private fun NewNoteDialog(
             )
             BasicText(
                 text = when (selectedType) {
-                    NoteType.FOLIO -> "笺纸 (.md)：实时隐藏语法的流式 Markdown，支持 LaTeX 公式与 Mermaid 图表"
+                    NoteType.FOLIO -> "笺纸 (.md)：单域流式 Markdown，支持行内/块级公式、Mermaid 与函数图像"
                     NoteType.CANVAS -> "绘板 (.excalidraw)：Excalidraw 手绘风画板，支持插入并批注 PDF"
-                    NoteType.GRID -> "算表 (.grid)：GridCraft 风格电子表格，内置 25+ Excel 公式"
+                    NoteType.GRID -> "算表 (.grid)：GridCraft 风格电子表格，支持数据源与公式来源追踪"
                 },
                 style = textStyles.bodySmall.copy(color = colors.onSurfaceVariant),
             )
@@ -861,6 +1039,12 @@ private fun NewNoteDialog(
                 value = title,
                 onValueChange = { title = it },
                 placeholder = "输入标题（留空使用默认名称）",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            MochiDialogTextField(
+                value = folder,
+                onValueChange = { folder = it },
+                placeholder = "所属文件夹（可选，如 工作 / 学习）",
                 modifier = Modifier.fillMaxWidth(),
             )
         }

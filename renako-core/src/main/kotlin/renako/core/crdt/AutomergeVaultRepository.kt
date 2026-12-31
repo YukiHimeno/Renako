@@ -13,6 +13,7 @@ import renako.core.canvas.ExcalidrawElement
 import renako.core.canvas.PdfCanvasPage
 import renako.core.cas.ContentAddressedStore
 import renako.core.folio.ObsidianMarkdownParser
+import renako.core.grid.GridCodec
 import renako.core.grid.GridDocument
 import renako.core.model.NoteMeta
 import renako.core.model.NoteSummary
@@ -315,6 +316,14 @@ class AutomergeVaultRepository(
         updated
     }
 
+    fun moveNoteToFolder(noteId: String, folder: String): NoteMeta? = synchronized(lock) {
+        val existing = getNoteMeta(noteId) ?: return null
+        val cleanFolder = folder.trim().trim('/')
+        val updated = existing.copy(folder = cleanFolder, updatedAt = System.currentTimeMillis())
+        upsertIndexMeta(updated)
+        updated
+    }
+
     fun deleteNote(noteId: String) {
         synchronized(lock) {
             val existing = getNoteMeta(noteId) ?: return
@@ -465,7 +474,11 @@ class AutomergeVaultRepository(
                     cells[entry.key] = value
                 }
             }
-            GridDocument(rowCount = rowCount, colCount = colCount, cells = cells)
+            val dataSourcesRaw = doc.getString(ObjectId.ROOT, "dataSources")
+            val dataSources = dataSourcesRaw?.let {
+                runCatching { GridCodec.json.decodeFromString<List<renako.core.grid.GridDataSource>>(it) }.getOrNull()
+            } ?: emptyList()
+            GridDocument(rowCount = rowCount, colCount = colCount, cells = cells, dataSources = dataSources)
         }
     }
 
@@ -517,6 +530,7 @@ class AutomergeVaultRepository(
                         tx.set(cellsMapId, k, v)
                     }
                 }
+                tx.set(ObjectId.ROOT, "dataSources", GridCodec.json.encodeToString(gridDoc.dataSources))
                 tx.set(ObjectId.ROOT, "updatedAt", System.currentTimeMillis().toDouble())
                 tx.commit()
             }
