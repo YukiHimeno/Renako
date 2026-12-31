@@ -1,5 +1,6 @@
 package renako.ui.platform
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -14,13 +15,18 @@ import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CompletableDeferred
 import renako.core.cas.ContentAddressedStore
 import java.io.File
+import java.lang.ref.WeakReference
 
 object AndroidPlatformHost {
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var activityRef: WeakReference<Activity>? = null
 
     @Volatile
     private var launchPicker: ((Array<String>) -> Unit)? = null
@@ -28,10 +34,13 @@ object AndroidPlatformHost {
     @Volatile
     private var pendingPick: CompletableDeferred<PickedFile?>? = null
 
-    fun bind(context: Context, launchPicker: (Array<String>) -> Unit) {
+    fun bind(context: Context, launchPicker: (Array<String>) -> Unit, activity: Activity? = null) {
         this.appContext = context.applicationContext
+        if (activity != null) this.activityRef = WeakReference(activity)
         this.launchPicker = launchPicker
     }
+
+    internal fun currentActivity(): Activity? = activityRef?.get()
 
     internal fun requireContext(): Context =
         checkNotNull(appContext) { "AndroidPlatformHost.bind() must be called in MainActivity.onCreate" }
@@ -148,6 +157,17 @@ actual object PlatformBridge {
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             AndroidPlatformHost.requireContext().startActivity(intent)
+        }
+    }
+
+    actual fun updateSystemBarsAppearance(isDark: Boolean) {
+        runCatching {
+            val act = AndroidPlatformHost.currentActivity() ?: return
+            act.runOnUiThread {
+                val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightNavigationBars = !isDark
+            }
         }
     }
 }

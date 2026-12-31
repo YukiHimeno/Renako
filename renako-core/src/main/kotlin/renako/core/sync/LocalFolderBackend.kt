@@ -44,6 +44,13 @@ class LocalFolderBackend(
         }
     }
 
+    override suspend fun delete(key: String) = withContext(Dispatchers.IO) {
+        val file = File(rootDir, key.trimStart('/'))
+        if (file.exists() && file.isFile) {
+            file.delete()
+        }
+    }
+
     override suspend fun exists(key: String): Boolean = withContext(Dispatchers.IO) {
         File(rootDir, key.trimStart('/')).exists()
     }

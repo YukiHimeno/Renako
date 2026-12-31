@@ -34,7 +34,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
             packageName = "Renako"
-            packageVersion = "1.0.2"
+            packageVersion = "2.0.0"
             description = "Renako - Local-first CRDT Note-taking App"
             vendor = "Renako"
             includeAllModules = true

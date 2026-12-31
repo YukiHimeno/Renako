@@ -82,6 +82,9 @@ class RenakoAppState(
 
     var notes by mutableStateOf<List<NoteSummary>>(emptyList())
         private set
+    var folders by mutableStateOf<List<String>>(emptyList())
+        private set
+    var activeFolder by mutableStateOf("")
     var casBlobCount by mutableStateOf(repository.cas.listHashes().size)
         private set
 
@@ -199,7 +202,8 @@ class RenakoAppState(
     // Dialog states
     var showSettingsDialog by mutableStateOf(false)
     var showSyncDialog by mutableStateOf(false)
-    var showNewNoteDialog by mutableStateOf(false)
+    var showNewFolderDialog by mutableStateOf(false)
+    var renamingFolder by mutableStateOf<String?>(null)
     var renamingNoteId by mutableStateOf<String?>(null)
 
     // Active note content states
@@ -239,8 +243,9 @@ class RenakoAppState(
     init {
         repository.seedDemoNotesIfEmpty()
         notes = repository.listNotes()
+        folders = repository.listFolders()
         casBlobCount = repository.cas.listHashes().size
-        expandedFolders = notes.mapNotNull { it.meta.folder.takeIf(String::isNotBlank) }.toSet()
+        expandedFolders = folders.toSet()
         val initial = notes.firstOrNull { it.meta.type == NoteType.FOLIO } ?: notes.firstOrNull()
         initial?.let { selectNote(it.meta.id) }
         restartAutoSyncLoop()
@@ -283,7 +288,50 @@ class RenakoAppState(
     }
 
     fun toggleFolder(folder: String) {
+        activeFolder = if (activeFolder == folder && folder in expandedFolders) "" else folder
         expandedFolders = if (folder in expandedFolders) expandedFolders - folder else expandedFolders + folder
+    }
+
+    fun createFolder(name: String) {
+        val clean = name.trim().trim('/')
+        if (clean.isEmpty()) return
+        repository.createFolder(clean)
+        expandedFolders = expandedFolders + clean
+        activeFolder = clean
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun renameFolder(oldName: String, newName: String) {
+        val cleanNew = newName.trim().trim('/')
+        if (cleanNew.isEmpty() || cleanNew == oldName) return
+        flushPendingSave()
+        repository.renameFolder(oldName, cleanNew)
+        if (activeFolder == oldName) activeFolder = cleanNew
+        if (oldName in expandedFolders) expandedFolders = (expandedFolders - oldName) + cleanNew
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun deleteFolder(folderName: String) {
+        flushPendingSave()
+        repository.deleteFolder(folderName)
+        if (activeFolder == folderName) activeFolder = ""
+        expandedFolders = expandedFolders - folderName
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun quickCreateNote(type: NoteType, folder: String = activeFolder) {
+        val baseTitle = "未命名${type.zhName}"
+        val existingTitles = notes.map { it.meta.title }.toSet()
+        var title = baseTitle
+        var idx = 2
+        while (title in existingTitles) {
+            title = "$baseTitle $idx"
+            idx++
+        }
+        createNote(type, title, folder)
     }
 
     fun moveNoteToFolder(noteId: String, folder: String) {
@@ -526,6 +574,7 @@ class RenakoAppState(
 
     fun reloadNotes() {
         notes = repository.listNotes()
+        folders = repository.listFolders()
         casBlobCount = repository.cas.listHashes().size
         val validIds = notes.map { it.meta.id }.toSet()
         openTabIds = openTabIds.filter { it in validIds }

@@ -199,6 +199,10 @@ class RenakoCoreTest {
                     store[rel] = ex.requestBody.readBytes()
                     ex.sendResponseHeaders(201, -1)
                 }
+                "DELETE" -> {
+                    store.remove(rel)
+                    ex.sendResponseHeaders(204, -1)
+                }
                 "GET" -> {
                     val data = store[rel]
                     if (data != null) {
@@ -420,5 +424,70 @@ class RenakoCoreTest {
         val refs = FormulaEngine.extractPrecedents("=SUM(D2:D4) + B2 * C2")
         assertEquals(listOf("D2:D4", "B2", "C2"), refs.map { it.token })
         assertEquals(listOf("D2", "D3", "D4"), refs[0].cells)
+    }
+
+    @Test
+    fun `first-class folders support empty creation rename and delete with persistence`(@TempDir tempDir: File) {
+        val vaultDir = File(tempDir, "folderVault")
+        val repo1 = AutomergeVaultRepository(vaultDir)
+
+        // Create empty folders
+        repo1.createFolder("待整理")
+        repo1.createFolder("工作/项目A")
+        assertTrue("待整理" in repo1.listFolders())
+        assertTrue("工作/项目A" in repo1.listFolders())
+
+        // Create note inside folder
+        val n1 = repo1.createNote(NoteType.FOLIO, "需求文档", folder = "工作/项目A")
+        assertEquals("工作/项目A", repo1.getNoteMeta(n1.id)?.folder)
+
+        // Rename folder -> updates note folder and folder list
+        repo1.renameFolder("工作/项目A", "工作/项目B")
+        assertFalse("工作/项目A" in repo1.listFolders())
+        assertTrue("工作/项目B" in repo1.listFolders())
+        assertEquals("工作/项目B", repo1.getNoteMeta(n1.id)?.folder)
+
+        // Re-open repo from disk -> empty folder and renamed folder persist
+        val repo2 = AutomergeVaultRepository(vaultDir)
+        assertTrue("待整理" in repo2.listFolders())
+        assertTrue("工作/项目B" in repo2.listFolders())
+        assertEquals("工作/项目B", repo2.getNoteMeta(n1.id)?.folder)
+
+        // Delete folder -> note moves to root ("")
+        repo2.deleteFolder("工作/项目B")
+        assertFalse("工作/项目B" in repo2.listFolders())
+        assertEquals("", repo2.getNoteMeta(n1.id)?.folder)
+    }
+
+    @Test
+    fun `v2 sync overwrites per-device slots in place without piling up files and cleans legacy crdt bloat`(@TempDir tempDir: File) = runBlocking {
+        val remoteDir = File(tempDir, "remoteV2")
+        val remote = LocalFolderBackend(remoteDir)
+
+        // Seed legacy v1 bloat files
+        remote.put("crdt/index/oldhash1.am", byteArrayOf(1, 2, 3))
+        remote.put("crdt/notes/fake__oldhash2.am", byteArrayOf(4, 5, 6))
+
+        val repoA = AutomergeVaultRepository(File(tempDir, "devA"))
+        val syncA = RenakoSyncEngine(repoA)
+        val note = repoA.createNote(NoteType.FOLIO, "不断编辑的笔记")
+
+        // Edit and push 20 times in a row
+        for (i in 1..20) {
+            repoA.updateFolioContent(note.id, "# 第 $i 次编辑\n\n内容更新 #$i")
+            val r = syncA.pushIncremental(remote, dirtyNoteIds = setOf(note.id), dirtyIndex = true, dirtyBlobs = false)
+            assertTrue(r.isSuccess, "Errors: ${r.errors}")
+        }
+
+        // Full sync cleans legacy crdt/ bloat
+        val full = syncA.sync(remote)
+        assertTrue(full.isSuccess, "Errors: ${full.errors}")
+
+        // Legacy crdt/ files must be completely deleted
+        assertEquals(0, remote.listKeys("crdt/").size)
+
+        // Total remote v2 files for 1 device + 1 note MUST be exactly 3 (1 manifest + 1 index + 1 note), NOT 20+!
+        val allV2 = remote.listKeys("v2/")
+        assertEquals(3, allV2.size, "Expected exactly 3 v2 files, got: $allV2")
     }
 }

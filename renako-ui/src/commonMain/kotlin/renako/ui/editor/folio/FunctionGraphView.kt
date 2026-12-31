@@ -3,6 +3,7 @@ package renako.ui.editor.folio
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -161,19 +162,11 @@ fun FunctionGraphView(
                 style = textStyles.labelMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
                 modifier = Modifier.weight(1f),
             )
-            MochiIconButton(onClick = { zoom(0.75) }) {
-                MochiLucideIcon(name = "zoom-in", size = 14.dp, tint = colors.onSurfaceVariant)
-            }
-            MochiIconButton(onClick = { zoom(1.33) }) {
-                MochiLucideIcon(name = "zoom-out", size = 14.dp, tint = colors.onSurfaceVariant)
-            }
-            MochiIconButton(onClick = { bounds = parsed.bounds }) {
-                MochiLucideIcon(name = "rotate-ccw", size = 14.dp, tint = colors.onSurfaceVariant)
-            }
+            GraphMiniBtn("zoom-in", colors.onSurfaceVariant, borderCol) { zoom(0.75) }
+            GraphMiniBtn("zoom-out", colors.onSurfaceVariant, borderCol) { zoom(1.33) }
+            GraphMiniBtn("rotate-ccw", colors.onSurfaceVariant, borderCol) { bounds = parsed.bounds }
             if (onEditClick != null) {
-                MochiIconButton(onClick = onEditClick) {
-                    MochiLucideIcon(name = "code", size = 14.dp, tint = colors.onSurfaceVariant)
-                }
+                GraphMiniBtn("code", colors.onSurfaceVariant, borderCol, onEditClick)
             }
         }
 
@@ -393,7 +386,7 @@ fun FunctionGraphView(
                 curves.forEachIndexed { idx, c ->
                     val col = parseHexColorOrNull(c.colorHex) ?: if (idx == 0) accent else GraphPalette[idx % GraphPalette.size]
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(col))
+                        Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(col))
                         BasicText(
                             text = c.label,
                             style = textStyles.labelSmall.copy(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant),
@@ -402,5 +395,19 @@ fun FunctionGraphView(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GraphMiniBtn(icon: String, tint: Color, border: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .border(1.dp, border, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        MochiLucideIcon(name = icon, size = 13.dp, tint = tint)
     }
 }

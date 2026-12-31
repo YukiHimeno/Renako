@@ -158,8 +158,14 @@ fun SettingsDialog(
                         style = textStyles.titleLarge.copy(color = colors.onSurface, fontWeight = FontWeight.Bold),
                         modifier = Modifier.weight(1f),
                     )
-                    MochiIconButton(onClick = onDismiss) {
-                        MochiLucideIcon(name = "x", size = 18.dp, tint = colors.onSurfaceVariant)
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MochiLucideIcon(name = "x", size = 16.dp, tint = colors.onSurfaceVariant)
                     }
                 }
 
@@ -207,13 +213,13 @@ fun SettingsDialog(
                                                 val selected = customAccentHex.equals(hex, ignoreCase = true)
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
+                                                        .size(26.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
                                                         .background(swatch)
                                                         .border(
-                                                            width = if (selected) 2.5.dp else 1.dp,
+                                                            width = if (selected) 2.dp else 1.dp,
                                                             color = if (selected) colors.onSurface else colors.outlineVariant,
-                                                            shape = CircleShape,
+                                                            shape = RoundedCornerShape(6.dp),
                                                         )
                                                         .clickable { onCustomAccentHexChange(hex) },
                                                     contentAlignment = Alignment.Center,

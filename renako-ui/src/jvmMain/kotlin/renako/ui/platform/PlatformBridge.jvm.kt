@@ -321,4 +321,8 @@ actual object PlatformBridge {
             }
         }
     }
+
+    actual fun updateSystemBarsAppearance(isDark: Boolean) {
+        // Desktop platforms use self-drawn window chrome; no Android system bars.
+    }
 }

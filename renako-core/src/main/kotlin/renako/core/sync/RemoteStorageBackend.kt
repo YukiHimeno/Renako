@@ -18,6 +18,9 @@ interface RemoteStorageBackend {
     /** Uploads [bytes] to [key], creating parent collections if needed (WebDAV). */
     suspend fun put(key: String, bytes: ByteArray, contentType: String = "application/octet-stream")
 
+    /** Deletes [key] if it exists remotely (404 is treated as success). */
+    suspend fun delete(key: String) {}
+
     /** Returns true if [key] exists remotely. */
     suspend fun exists(key: String): Boolean = get(key) != null
 

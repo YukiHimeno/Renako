@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
         AndroidPlatformHost.bind(
             context = applicationContext,
             launchPicker = { mimeTypes -> openDocumentLauncher.launch(mimeTypes) },
+            activity = this,
         )
         setContent {
             RenakoApp()

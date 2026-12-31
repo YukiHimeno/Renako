@@ -93,6 +93,18 @@ class WebDavBackend(
         }
     }
 
+    override suspend fun delete(key: String) = withContext(Dispatchers.IO) {
+        val cleanKey = key.trimStart('/')
+        val req = requestBuilder(buildUrl(cleanKey))
+            .delete()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (resp.code !in 200..299 && resp.code != 404) {
+                error("WebDAV DELETE failed (HTTP ${resp.code}) for $cleanKey")
+            }
+        }
+    }
+
     override suspend fun exists(key: String): Boolean = withContext(Dispatchers.IO) {
         val req = requestBuilder(buildUrl(key.trimStart('/')))
             .head()

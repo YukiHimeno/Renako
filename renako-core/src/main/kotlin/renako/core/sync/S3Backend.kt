@@ -91,6 +91,14 @@ class S3Backend(
         }
     }
 
+    override suspend fun delete(key: String) = withContext(Dispatchers.IO) {
+        val objectKey = joinPrefix(key.trimStart('/'))
+        val (code, body) = signedRequest("DELETE", objectKey, emptyList(), ByteArray(0), null)
+        if (code !in 200..299 && code != 404) {
+            error("S3 DELETE failed (HTTP $code) for $objectKey: ${body.decodeToString().take(200)}")
+        }
+    }
+
     override suspend fun exists(key: String): Boolean = withContext(Dispatchers.IO) {
         val objectKey = joinPrefix(key.trimStart('/'))
         val (code, _) = signedRequest("HEAD", objectKey, emptyList(), ByteArray(0), null)

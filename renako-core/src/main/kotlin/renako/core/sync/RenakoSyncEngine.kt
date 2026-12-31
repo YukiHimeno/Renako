@@ -8,33 +8,58 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import renako.core.cas.ContentAddressedStore
 import renako.core.crdt.AutomergeVaultRepository
 import java.io.File
 import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+@Serializable
+private data class DeviceManifest(
+    val deviceId: String,
+    val indexHash: String = "",
+    val notes: Map<String, String> = emptyMap(),
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+private data class SyncV2State(
+    var uploadedIndexHash: String = "",
+    val uploadedNoteHashes: MutableMap<String, String> = mutableMapOf(),
+    val mergedRemoteHashes: MutableMap<String, String> = mutableMapOf(),
+    var legacyCleaned: Boolean = false,
+)
+
 /**
- * High-speed parallel serverless multi-device synchronization engine over S3 / WebDAV / LocalFolder.
+ * Compact, fixed-file-count serverless multi-device CRDT + CAS sync engine (v2).
  *
- * Designed for Notion-style seamless auto-sync:
- * - [pushIncremental] pushes ONLY dirty notes/index/blobs directly by content-addressed hash with ZERO listKeys calls.
- * - [sync] runs bounded 8-way parallel pull + merge + push and reports exact [SyncReport.mergedNoteIds] so the UI
- *   can hot-merge remote Automerge CRDT edits silently without disturbing local typing.
- * - Serialized with an internal [Mutex] so rapid edits and background polls never race.
+ * Remote storage layout (zero file accumulation!):
+ *   v2/manifest/<deviceId>.json           — Tiny per-device hash manifest (1 file per device)
+ *   v2/index/<deviceId>.am                — Per-device Automerge index (overwritten in-place)
+ *   v2/notes/<noteId>__<deviceId>.am      — Per-note per-device Automerge doc (overwritten in-place)
+ *   blobs/sha256/<aa>/<bb>/<hash>         — Immutable deduplicated CAS media blobs
+ *   blobs/meta/<hash>.json                — CAS blob metadata
+ *
+ * Because each device only writes its own `<deviceId>` slots, concurrent offline edits never
+ * overwrite each other, and repeated edits overwrite the same slot in-place instead of piling up files.
  */
 class RenakoSyncEngine(
     private val repository: AutomergeVaultRepository,
 ) {
-    private val appliedFile = File(repository.vaultDir, "sync_applied_keys.txt")
+    private val deviceIdFile = File(repository.vaultDir, "device_id.txt")
+    private val stateFile = File(repository.vaultDir, "sync_v2_state.json")
     private val configFile = File(repository.vaultDir, "sync_config.json")
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
     private val syncMutex = Mutex()
     private val uploadedBlobHashes: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    val deviceId: String = loadOrCreateDeviceId()
 
     fun loadConfig(): SyncConfig {
         if (!configFile.exists()) return SyncConfig()
@@ -48,9 +73,8 @@ class RenakoSyncEngine(
     }
 
     /**
-     * Ultra-fast incremental push triggered right after local edits (zero remote directory listings).
-     * Because Automerge snapshots and CAS blobs are immutable & content-addressed by SHA-256,
-     * pushing directly by hash is 100% conflict-free and idempotent.
+     * Ultra-fast incremental push triggered right after local edits (ZERO listKeys calls, ZERO extra files).
+     * Overwrites only this device's dirty note/index slots and updates its tiny manifest in-place.
      */
     suspend fun pushIncremental(
         backend: RemoteStorageBackend,
@@ -63,7 +87,8 @@ class RenakoSyncEngine(
             val uploadedDocs = AtomicInteger(0)
             val uploadedBlobs = AtomicInteger(0)
             val sem = Semaphore(8)
-            val appliedKeys = Collections.synchronizedSet(loadAppliedKeys().toMutableSet())
+            val state = loadState()
+            val manifestChanged = AtomicBoolean(false)
 
             val jobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
 
@@ -72,11 +97,11 @@ class RenakoSyncEngine(
                     runCatching {
                         val bytes = repository.exportIndexBytes()
                         val hash = ContentAddressedStore.sha256Hex(bytes)
-                        val key = "crdt/index/$hash.am"
-                        if (key !in appliedKeys) {
-                            sem.withPermit { backend.put(key, bytes) }
-                            appliedKeys.add(key)
+                        if (hash != state.uploadedIndexHash) {
+                            sem.withPermit { backend.put(indexKey(deviceId), bytes) }
+                            synchronized(state) { state.uploadedIndexHash = hash }
                             uploadedDocs.incrementAndGet()
+                            manifestChanged.set(true)
                         }
                     }.onFailure { errors.add("推送索引失败: ${it.message}") }
                     Unit
@@ -86,13 +111,23 @@ class RenakoSyncEngine(
             for (noteId in dirtyNoteIds) {
                 jobs += async(Dispatchers.IO) {
                     runCatching {
+                        val meta = repository.getNoteMeta(noteId)
+                        if (meta?.deleted == true) {
+                            val hadSlot = synchronized(state) { state.uploadedNoteHashes.remove(noteId) != null }
+                            if (hadSlot) {
+                                sem.withPermit { backend.delete(noteKey(noteId, deviceId)) }
+                                manifestChanged.set(true)
+                            }
+                            return@async
+                        }
                         val bytes = repository.exportNoteDocBytes(noteId) ?: return@async
                         val hash = ContentAddressedStore.sha256Hex(bytes)
-                        val key = "crdt/notes/${noteId}__$hash.am"
-                        if (key !in appliedKeys) {
-                            sem.withPermit { backend.put(key, bytes) }
-                            appliedKeys.add(key)
+                        val prev = synchronized(state) { state.uploadedNoteHashes[noteId] }
+                        if (hash != prev) {
+                            sem.withPermit { backend.put(noteKey(noteId, deviceId), bytes) }
+                            synchronized(state) { state.uploadedNoteHashes[noteId] = hash }
                             uploadedDocs.incrementAndGet()
+                            manifestChanged.set(true)
                         }
                     }.onFailure { errors.add("推送笔记失败 ($noteId): ${it.message}") }
                     Unit
@@ -126,9 +161,24 @@ class RenakoSyncEngine(
             }
 
             jobs.awaitAll()
-            if (uploadedDocs.get() > 0) {
-                saveAppliedKeys(appliedKeys)
+
+            if (manifestChanged.get()) {
+                runCatching {
+                    val manifest = DeviceManifest(
+                        deviceId = deviceId,
+                        indexHash = state.uploadedIndexHash,
+                        notes = state.uploadedNoteHashes.toMap(),
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    backend.put(
+                        manifestKey(deviceId),
+                        json.encodeToString(manifest).toByteArray(Charsets.UTF_8),
+                        "application/json",
+                    )
+                }.onFailure { errors.add("更新清单失败: ${it.message}") }
+                saveState(state)
             }
+
             SyncReport(
                 mergedDocs = 0,
                 uploadedDocs = uploadedDocs.get(),
@@ -140,8 +190,9 @@ class RenakoSyncEngine(
     }
 
     /**
-     * Full bidirectional parallel CRDT + CAS sync.
-     * Reports exact [SyncReport.mergedNoteIds] and [SyncReport.indexChanged] for zero-flicker live UI updates.
+     * Full bidirectional parallel CRDT + CAS sync (v2).
+     * Lists only `v2/manifest/` (1 tiny JSON per device) and `blobs/sha256/`, downloads only
+     * remote slots whose SHA-256 changed, merges via Automerge, and overwrites our own slots in-place.
      */
     suspend fun sync(backend: RemoteStorageBackend): SyncReport = syncMutex.withLock {
         coroutineScope {
@@ -153,18 +204,29 @@ class RenakoSyncEngine(
             val mergedNoteIds = Collections.synchronizedSet(mutableSetOf<String>())
             val indexChanged = AtomicBoolean(false)
             val sem = Semaphore(8)
+            val state = loadState()
 
-            val appliedKeys = Collections.synchronizedSet(loadAppliedKeys().toMutableSet())
-
-            // 0. Parallel remote listing of all 3 prefixes at once
-            val indexListDeferred = async(Dispatchers.IO) {
-                runCatching { backend.listKeys("crdt/index/").filter { it.endsWith(".am") } }
-                    .onFailure { errors.add("列出索引失败: ${it.message}") }
-                    .getOrDefault(emptyList())
+            // 0. One-time cleanup of legacy v1 `crdt/` snapshot bloat (if any exists on remote)
+            if (!state.legacyCleaned) {
+                runCatching {
+                    val legacyIndex = runCatching { backend.listKeys("crdt/index/") }.getOrDefault(emptyList())
+                    val legacyNotes = runCatching { backend.listKeys("crdt/notes/") }.getOrDefault(emptyList())
+                    val legacyAll = (legacyIndex + legacyNotes).filter { it.endsWith(".am") }
+                    if (legacyAll.isNotEmpty()) {
+                        legacyAll.map { oldKey ->
+                            async(Dispatchers.IO) {
+                                sem.withPermit { runCatching { backend.delete(oldKey) } }
+                            }
+                        }.awaitAll()
+                    }
+                    state.legacyCleaned = true
+                }
             }
-            val notesListDeferred = async(Dispatchers.IO) {
-                runCatching { backend.listKeys("crdt/notes/").filter { it.endsWith(".am") } }
-                    .onFailure { errors.add("列出笔记失败: ${it.message}") }
+
+            // 1. Parallel listing of device manifests & CAS blobs
+            val manifestListDeferred = async(Dispatchers.IO) {
+                runCatching { backend.listKeys("v2/manifest/").filter { it.endsWith(".json") } }
+                    .onFailure { errors.add("列出设备清单失败: ${it.message}") }
                     .getOrDefault(emptyList())
             }
             val blobsListDeferred = async(Dispatchers.IO) {
@@ -173,108 +235,130 @@ class RenakoSyncEngine(
                     .getOrDefault(emptySet())
             }
 
-            val remoteIndexKeys = indexListDeferred.await()
-            val remoteNoteKeys = notesListDeferred.await()
+            val remoteManifestKeys = manifestListDeferred.await()
             val remoteBlobKeys = blobsListDeferred.await()
-
-            // If all 3 listings failed, bail early without corrupting appliedKeys
-            if (errors.size >= 3 && remoteIndexKeys.isEmpty() && remoteNoteKeys.isEmpty()) {
+            if (errors.size >= 2 && remoteManifestKeys.isEmpty()) {
                 return@coroutineScope SyncReport(0, 0, 0, 0, errors = errors.toList())
             }
 
-            // 1. Parallel pull & merge index snapshots
-            val newIndexKeys = remoteIndexKeys.filter { it !in appliedKeys }
-            val downloadedIndex = newIndexKeys.map { key ->
+            // 2. Download all OTHER devices' manifests
+            val myManifestKey = manifestKey(deviceId)
+            val otherManifests = remoteManifestKeys
+                .filter { it != myManifestKey }
+                .map { key ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            runCatching {
+                                val bytes = backend.get(key) ?: return@runCatching null
+                                json.decodeFromString<DeviceManifest>(bytes.decodeToString())
+                            }.onFailure { errors.add("读取设备清单失败 ($key): ${it.message}") }.getOrNull()
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+
+            // 3. Pull & merge changed remote indices
+            val remoteIndexJobs = otherManifests.mapNotNull { m ->
+                if (m.indexHash.isBlank()) return@mapNotNull null
+                val key = indexKey(m.deviceId)
+                if (state.mergedRemoteHashes[key] == m.indexHash) return@mapNotNull null
                 async(Dispatchers.IO) {
                     sem.withPermit {
-                        runCatching { key to backend.get(key) }
+                        runCatching { Triple(key, m.indexHash, backend.get(key)) }
                             .onFailure { errors.add("拉取索引失败 ($key): ${it.message}") }
                             .getOrNull()
                     }
                 }
-            }.awaitAll().filterNotNull()
-
-            for ((key, bytes) in downloadedIndex) {
+            }
+            for ((key, remoteHash, bytes) in remoteIndexJobs.awaitAll().filterNotNull()) {
                 if (bytes != null) {
                     runCatching {
                         if (repository.mergeIndexBytes(bytes)) {
                             mergedDocs.incrementAndGet()
                             indexChanged.set(true)
                         }
-                        appliedKeys.add(key)
+                        state.mergedRemoteHashes[key] = remoteHash
                     }.onFailure { errors.add("合并索引失败: ${it.message}") }
                 }
             }
 
-            // Push local index if not yet on remote
-            val remoteIndexSet = remoteIndexKeys.toSet()
-            val localIndexUpload = async(Dispatchers.IO) {
-                runCatching {
-                    val localIndexBytes = repository.exportIndexBytes()
-                    val localIndexHash = ContentAddressedStore.sha256Hex(localIndexBytes)
-                    val localIndexKey = "crdt/index/$localIndexHash.am"
-                    if (localIndexKey !in remoteIndexSet) {
-                        sem.withPermit { backend.put(localIndexKey, localIndexBytes) }
-                        uploadedDocs.incrementAndGet()
-                    }
-                    appliedKeys.add(localIndexKey)
-                }.onFailure { errors.add("上传索引失败: ${it.message}") }
-            }
-
-            // 2. Parallel pull & merge per-note CRDT snapshots
-            // Supports BOTH flat `crdt/notes/<noteId>__<hash>.am` (fast, 1 PROPFIND) and legacy `crdt/notes/<noteId>/<hash>.am`
+            // 4. Pull & merge changed remote notes
             val localNoteIds = repository.listLocalNoteDocIds()
-            val remoteByNoteId = mutableMapOf<String, MutableSet<String>>()
-            val keysToPull = mutableListOf<Pair<String, String>>()
-            for (key in remoteNoteKeys) {
-                val noteId = extractNoteIdFromSnapshotKey(key) ?: continue
-                remoteByNoteId.getOrPut(noteId) { mutableSetOf() }.add(key)
-                // Always pull if key not yet applied OR if local note doc is missing (self-heals empty synced notes!)
-                if (key !in appliedKeys || noteId !in localNoteIds) {
-                    keysToPull.add(noteId to key)
-                }
-            }
-
-            val pulledNotes = keysToPull.map { (noteId, key) ->
-                async(Dispatchers.IO) {
-                    sem.withPermit {
-                        runCatching { Triple(noteId, key, backend.get(key)) }
-                            .onFailure { errors.add("拉取笔记失败 ($key): ${it.message}") }
-                            .getOrNull()
+            val notePullJobs = mutableListOf<kotlinx.coroutines.Deferred<Triple<String, Pair<String, String>, ByteArray?>?>>()
+            for (m in otherManifests) {
+                for ((noteId, remoteHash) in m.notes) {
+                    val key = noteKey(noteId, m.deviceId)
+                    if (state.mergedRemoteHashes[key] == remoteHash && noteId in localNoteIds) continue
+                    notePullJobs += async(Dispatchers.IO) {
+                        sem.withPermit {
+                            runCatching { Triple(noteId, key to remoteHash, backend.get(key)) }
+                                .onFailure { errors.add("拉取笔记失败 ($key): ${it.message}") }
+                                .getOrNull()
+                        }
                     }
                 }
-            }.awaitAll().filterNotNull()
-
-            for ((noteId, key, bytes) in pulledNotes) {
+            }
+            for ((noteId, keyAndHash, bytes) in notePullJobs.awaitAll().filterNotNull()) {
                 if (bytes != null) {
                     runCatching {
                         if (repository.mergeNoteDocBytes(noteId, bytes)) {
                             mergedDocs.incrementAndGet()
                             mergedNoteIds.add(noteId)
                         }
-                        appliedKeys.add(key)
+                        state.mergedRemoteHashes[keyAndHash.first] = keyAndHash.second
                     }.onFailure { errors.add("合并笔记失败 ($noteId): ${it.message}") }
                 }
             }
 
-            // Parallel push local notes (flat key `crdt/notes/<noteId>__<hash>.am`)
-            val allNoteIds = repository.listLocalNoteDocIds() + remoteByNoteId.keys
-            val noteUploadJobs = allNoteIds.map { noteId ->
+            // 5. Overwrite OUR OWN device slots in-place (only if changed!)
+            val manifestDirty = AtomicBoolean(myManifestKey !in remoteManifestKeys)
+
+            val localIndexUpload = async(Dispatchers.IO) {
+                runCatching {
+                    val localIndexBytes = repository.exportIndexBytes()
+                    val localIndexHash = ContentAddressedStore.sha256Hex(localIndexBytes)
+                    if (localIndexHash != state.uploadedIndexHash || myManifestKey !in remoteManifestKeys) {
+                        sem.withPermit { backend.put(indexKey(deviceId), localIndexBytes) }
+                        synchronized(state) { state.uploadedIndexHash = localIndexHash }
+                        uploadedDocs.incrementAndGet()
+                        manifestDirty.set(true)
+                    }
+                }.onFailure { errors.add("上传索引失败: ${it.message}") }
+            }
+
+            val activeNoteIds = repository.listNotes(includeDeleted = false).map { it.meta.id }.toSet()
+            val allLocalIds = repository.listLocalNoteDocIds()
+
+            // Remove deleted notes from our own remote slots so remote stays spotless
+            val deletedSlots = synchronized(state) { state.uploadedNoteHashes.keys.filter { it !in activeNoteIds } }
+            val deleteJobs = deletedSlots.map { delId ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        runCatching {
+                            backend.delete(noteKey(delId, deviceId))
+                            synchronized(state) { state.uploadedNoteHashes.remove(delId) }
+                            manifestDirty.set(true)
+                        }
+                    }
+                }
+            }
+
+            val noteUploadJobs = allLocalIds.filter { it in activeNoteIds }.map { noteId ->
                 async(Dispatchers.IO) {
                     runCatching {
                         val localBytes = repository.exportNoteDocBytes(noteId) ?: return@async
                         val localHash = ContentAddressedStore.sha256Hex(localBytes)
-                        val localKey = "crdt/notes/${noteId}__$localHash.am"
-                        if (localKey !in remoteByNoteId[noteId].orEmpty()) {
-                            sem.withPermit { backend.put(localKey, localBytes) }
+                        val prev = synchronized(state) { state.uploadedNoteHashes[noteId] }
+                        if (localHash != prev || myManifestKey !in remoteManifestKeys) {
+                            sem.withPermit { backend.put(noteKey(noteId, deviceId), localBytes) }
+                            synchronized(state) { state.uploadedNoteHashes[noteId] = localHash }
                             uploadedDocs.incrementAndGet()
+                            manifestDirty.set(true)
                         }
-                        appliedKeys.add(localKey)
                     }.onFailure { errors.add("上传笔记失败 ($noteId): ${it.message}") }
                 }
             }
 
-            // 3. Parallel CAS blob upload & download (strictly outside Automerge CRDT)
+            // 6. Parallel CAS blob upload & download (strictly outside Automerge CRDT)
             val localHashes = repository.cas.listHashes()
             val neededHashes = repository.collectAllReferencedBlobs()
 
@@ -322,7 +406,7 @@ class RenakoSyncEngine(
                             }
                             repository.cas.put(
                                 bytes = bytes,
-                                fileName = meta?.fileName ?: hash,
+                                fileName = meta?.fileName ?: "$hash.bin",
                                 mimeType = meta?.mimeType ?: "application/octet-stream",
                             )
                             downloadedBlobs.incrementAndGet()
@@ -332,11 +416,29 @@ class RenakoSyncEngine(
             }
 
             localIndexUpload.await()
+            deleteJobs.awaitAll()
             noteUploadJobs.awaitAll()
             blobUploadJobs.awaitAll()
             blobDownloadJobs.awaitAll()
 
-            saveAppliedKeys(appliedKeys)
+            if (manifestDirty.get()) {
+                runCatching {
+                    val manifest = DeviceManifest(
+                        deviceId = deviceId,
+                        indexHash = state.uploadedIndexHash,
+                        notes = state.uploadedNoteHashes.toMap(),
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    backend.put(
+                        myManifestKey,
+                        json.encodeToString(manifest).toByteArray(Charsets.UTF_8),
+                        "application/json",
+                    )
+                }.onFailure { errors.add("更新设备清单失败: ${it.message}") }
+            }
+
+            saveState(state)
+
             SyncReport(
                 mergedDocs = mergedDocs.get(),
                 uploadedDocs = uploadedDocs.get(),
@@ -349,26 +451,34 @@ class RenakoSyncEngine(
         }
     }
 
-    private fun extractNoteIdFromSnapshotKey(key: String): String? {
-        val parts = key.split("/")
-        if (parts.size >= 4 && parts[0] == "crdt" && parts[1] == "notes") {
-            return parts[2]
+    private fun manifestKey(devId: String): String = "v2/manifest/$devId.json"
+    private fun indexKey(devId: String): String = "v2/index/$devId.am"
+    private fun noteKey(noteId: String, devId: String): String = "v2/notes/${noteId}__$devId.am"
+
+    private fun loadOrCreateDeviceId(): String {
+        if (deviceIdFile.exists()) {
+            val existing = deviceIdFile.readText().trim()
+            if (existing.length in 6..32 && existing.all { it.isLetterOrDigit() }) return existing
         }
-        if (parts.size == 3 && parts[0] == "crdt" && parts[1] == "notes") {
-            val fileName = parts[2].removeSuffix(".am")
-            val sepIdx = fileName.indexOf("__")
-            if (sepIdx > 0) return fileName.substring(0, sepIdx)
-        }
-        return null
+        val created = UUID.randomUUID().toString().replace("-", "").take(8)
+        deviceIdFile.parentFile?.mkdirs()
+        deviceIdFile.writeText(created)
+        return created
     }
 
-    private fun loadAppliedKeys(): Set<String> {
-        if (!appliedFile.exists()) return emptySet()
-        return appliedFile.readLines().filter { it.isNotBlank() }.toSet()
+    private fun loadState(): SyncV2State {
+        if (!stateFile.exists()) return SyncV2State()
+        return runCatching { json.decodeFromString<SyncV2State>(stateFile.readText()) }
+            .getOrDefault(SyncV2State())
     }
 
-    private fun saveAppliedKeys(keys: Set<String>) {
-        appliedFile.parentFile?.mkdirs()
-        appliedFile.writeText(keys.sorted().joinToString("\n"))
+    private fun saveState(state: SyncV2State) {
+        stateFile.parentFile?.mkdirs()
+        val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
+        tmp.writeText(json.encodeToString(state))
+        if (!tmp.renameTo(stateFile)) {
+            tmp.copyTo(stateFile, overwrite = true)
+            tmp.delete()
+        }
     }
 }

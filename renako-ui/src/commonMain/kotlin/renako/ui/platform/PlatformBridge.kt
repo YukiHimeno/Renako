@@ -29,4 +29,5 @@ expect object PlatformBridge {
     fun detectSystemAccentColorArgb(): Int?
     fun resolveFontFamily(presetOrName: String): FontFamily
     fun openUrl(url: String)
+    fun updateSystemBarsAppearance(isDark: Boolean)
 }

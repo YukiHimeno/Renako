@@ -181,7 +181,10 @@ fun main() {
             installEdgeResizer(frame, panel)
 
             frame.addWindowListener(object : WindowAdapter() {
-                override fun windowActivated(e: WindowEvent?) { isWindowActive = true }
+                override fun windowActivated(e: WindowEvent?) {
+                    isWindowActive = true
+                    SwingUtilities.invokeLater { panel.requestFocusInWindow() }
+                }
                 override fun windowDeactivated(e: WindowEvent?) { isWindowActive = false }
             })
             frame.addWindowStateListener {
@@ -191,6 +194,7 @@ fun main() {
             frame.contentPane.add(panel, BorderLayout.CENTER)
             frame.setLocationRelativeTo(null)
             frame.isVisible = true
+            SwingUtilities.invokeLater { panel.requestFocusInWindow() }
         }
     } else {
         application {

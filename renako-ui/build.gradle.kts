@@ -57,6 +57,10 @@ kotlin {
             implementation(libs.pdfbox)
             implementation(libs.jlatexmath)
         }
+        jvmTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(compose.desktop.currentOs)
+        }
     }
 }
 

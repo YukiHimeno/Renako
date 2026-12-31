@@ -211,11 +211,25 @@ fun GridEditor(
                     BasicText("数据源", style = textStyles.labelMedium.copy(color = palette.onSecondaryContainer))
                 }
             }
-            MochiIconButton(onClick = { onResize(document.rowCount + 10, document.colCount) }) {
-                MochiLucideIcon(name = "list-plus", size = 15.dp, tint = fgMuted, contentDescription = "+10 行")
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(1.dp, gridLine, RoundedCornerShape(6.dp))
+                    .clickable { onResize(document.rowCount + 10, document.colCount) },
+                contentAlignment = Alignment.Center,
+            ) {
+                MochiLucideIcon(name = "list-plus", size = 14.dp, tint = fgMuted, contentDescription = "+10 行")
             }
-            MochiIconButton(onClick = { onResize(document.rowCount, document.colCount + 2) }) {
-                MochiLucideIcon(name = "columns-2", size = 15.dp, tint = fgMuted, contentDescription = "+2 列")
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(1.dp, gridLine, RoundedCornerShape(6.dp))
+                    .clickable { onResize(document.rowCount, document.colCount + 2) },
+                contentAlignment = Alignment.Center,
+            ) {
+                MochiLucideIcon(name = "columns-2", size = 14.dp, tint = fgMuted, contentDescription = "+2 列")
             }
         }
 

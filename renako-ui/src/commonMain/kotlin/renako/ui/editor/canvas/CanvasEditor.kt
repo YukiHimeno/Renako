@@ -8,10 +8,12 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +27,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +74,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -147,7 +151,28 @@ fun CanvasEditor(
     }
 
     var pendingTextWorldPos by remember { mutableStateOf<Offset?>(null) }
+    var editingTextElementId by remember { mutableStateOf<String?>(null) }
     var textDraft by remember { mutableStateOf("") }
+    var textFontSize by remember { mutableStateOf(18.0) }
+
+    // Always-current state refs for pointerInput(noteId) so gestures NEVER cancel mid-drag!
+    val curTool by rememberUpdatedState(activeTool)
+    val curColor by rememberUpdatedState(activeColorHex)
+    val curStrokeW by rememberUpdatedState(strokeWidth)
+    val curRough by rememberUpdatedState(roughness)
+    val curPan by rememberUpdatedState(panOffset)
+    val curZoom by rememberUpdatedState(zoom)
+    val curDoc by rememberUpdatedState(document)
+    val curSelectedId by rememberUpdatedState(selectedId)
+    val curOnDocChange by rememberUpdatedState(onDocumentChange)
+
+    fun openTextEditorFor(el: ExcalidrawElement) {
+        editingTextElementId = el.id
+        pendingTextWorldPos = Offset(el.x.toFloat(), el.y.toFloat())
+        textDraft = el.text.orEmpty()
+        textFontSize = el.fontSize ?: 18.0
+        activeColorHex = el.strokeColor
+    }
 
     // Async PDF page bitmap cache
     val renderedPdfCache = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -164,7 +189,31 @@ fun CanvasEditor(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(canvasBg).clipToBounds()) {
+    // Draggable floating toolbar offsets (resettable by double-clicking their grip handle)
+    var toolBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var fileBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var styleBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var zoomBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(canvasBg).clipToBounds()) {
+        val maxW = constraints.maxWidth.toFloat().coerceAtLeast(320f)
+        val maxH = constraints.maxHeight.toFloat().coerceAtLeast(320f)
+        fun clampToolBar(o: Offset): Offset = Offset(
+            o.x.coerceIn(-(maxW * 0.36f), maxW * 0.36f),
+            o.y.coerceIn(0f, (maxH - 76f).coerceAtLeast(0f)),
+        )
+        fun clampFileBar(o: Offset): Offset = Offset(
+            o.x.coerceIn(-(maxW - 240f).coerceAtLeast(0f), 0f),
+            o.y.coerceIn(0f, (maxH - 76f).coerceAtLeast(0f)),
+        )
+        fun clampStyleBar(o: Offset): Offset = Offset(
+            o.x.coerceIn(0f, (maxW - 140f).coerceAtLeast(0f)),
+            o.y.coerceIn(-(maxH * 0.34f), maxH * 0.34f),
+        )
+        fun clampZoomBar(o: Offset): Offset = Offset(
+            o.x.coerceIn(0f, (maxW - 340f).coerceAtLeast(0f)),
+            o.y.coerceIn(-(maxH - 76f).coerceAtLeast(0f), 0f),
+        )
         // 1. Full-bleed infinite Excalidraw Canvas
         Canvas(
             modifier = Modifier
@@ -184,37 +233,55 @@ fun CanvasEditor(
                         }
                     }
                 }
-                .pointerInput(activeTool, panOffset, zoom, document) {
-                    detectTapGestures { tapPx ->
-                        val world = (tapPx - panOffset) / zoom
-                        when (activeTool) {
-                            ExcaliTool.SELECT -> {
-                                selectedId = findHitElement(document.elements, world)?.id
-                            }
-                            ExcaliTool.TEXT -> {
-                                pendingTextWorldPos = world
-                                textDraft = ""
-                            }
-                            ExcaliTool.ERASER -> {
-                                findHitElement(document.elements, world)?.let { hit ->
-                                    commitDoc(document.copy(elements = document.elements.filterNot { it.id == hit.id }))
-                                    if (selectedId == hit.id) selectedId = null
+                .pointerInput(noteId) {
+                    detectTapGestures(
+                        onTap = { tapPx ->
+                            val world = (tapPx - curPan) / curZoom
+                            when (curTool) {
+                                ExcaliTool.SELECT -> {
+                                    selectedId = findHitElement(curDoc.elements, world)?.id
                                 }
+                                ExcaliTool.TEXT -> {
+                                    val hitText = findHitElement(curDoc.elements, world)?.takeIf { it.type == "text" }
+                                    if (hitText != null) {
+                                        openTextEditorFor(hitText)
+                                    } else {
+                                        editingTextElementId = null
+                                        pendingTextWorldPos = world
+                                        textDraft = ""
+                                        textFontSize = 18.0
+                                    }
+                                }
+                                ExcaliTool.ERASER -> {
+                                    findHitElement(curDoc.elements, world)?.let { hit ->
+                                        commitDoc(curDoc.copy(elements = curDoc.elements.filterNot { it.id == hit.id }))
+                                        if (curSelectedId == hit.id) selectedId = null
+                                    }
+                                }
+                                else -> Unit
                             }
-                            else -> Unit
-                        }
-                    }
+                        },
+                        onDoubleTap = { tapPx ->
+                            val world = (tapPx - curPan) / curZoom
+                            val hit = findHitElement(curDoc.elements, world)
+                            if (hit != null && hit.type == "text") {
+                                selectedId = hit.id
+                                openTextEditorFor(hit)
+                            }
+                        },
+                    )
                 }
-                .pointerInput(activeTool, activeColorHex, strokeWidth, roughness, panOffset, zoom, document, selectedId) {
+                .pointerInput(noteId) {
                     detectDragGestures(
                         onDragStart = { startPx ->
-                            val world = (startPx - panOffset) / zoom
+                            val world = (startPx - curPan) / curZoom
                             dragStartWorld = world
-                            if (activeTool == ExcaliTool.SELECT) {
-                                val hit = findHitElement(document.elements, world)
+                            if (curTool == ExcaliTool.PAN) return@detectDragGestures
+                            if (curTool == ExcaliTool.SELECT) {
+                                val hit = findHitElement(curDoc.elements, world)
                                 selectedId = hit?.id
                                 if (hit != null) {
-                                    undoStack.add(document)
+                                    undoStack.add(curDoc)
                                     if (undoStack.size > 40) undoStack.removeAt(0)
                                     redoStack.clear()
                                 }
@@ -222,32 +289,32 @@ fun CanvasEditor(
                             }
                             val newId = "el-${UUID.randomUUID().toString().take(8)}"
                             val seed = Random.nextInt(1, 999999)
-                            draftElement = when (activeTool) {
+                            draftElement = when (curTool) {
                                 ExcaliTool.PEN -> ExcalidrawElement(
                                     id = newId, type = "freedraw", x = world.x.toDouble(), y = world.y.toDouble(),
-                                    strokeColor = activeColorHex, strokeWidth = strokeWidth, roughness = roughness,
+                                    strokeColor = curColor, strokeWidth = curStrokeW, roughness = curRough,
                                     opacity = 100, seed = seed, points = listOf(listOf(0.0, 0.0)),
                                 )
                                 ExcaliTool.HIGHLIGHTER -> ExcalidrawElement(
                                     id = newId, type = "freedraw", x = world.x.toDouble(), y = world.y.toDouble(),
-                                    strokeColor = activeColorHex, strokeWidth = strokeWidth.coerceAtLeast(14.0),
+                                    strokeColor = curColor, strokeWidth = curStrokeW.coerceAtLeast(14.0),
                                     roughness = 0, opacity = 40, seed = seed, points = listOf(listOf(0.0, 0.0)),
                                 )
                                 ExcaliTool.RECT -> ExcalidrawElement(
                                     id = newId, type = "rectangle", x = world.x.toDouble(), y = world.y.toDouble(),
-                                    strokeColor = activeColorHex, strokeWidth = strokeWidth, roughness = roughness, seed = seed,
+                                    strokeColor = curColor, strokeWidth = curStrokeW, roughness = curRough, seed = seed,
                                 )
                                 ExcaliTool.ELLIPSE -> ExcalidrawElement(
                                     id = newId, type = "ellipse", x = world.x.toDouble(), y = world.y.toDouble(),
-                                    strokeColor = activeColorHex, strokeWidth = strokeWidth, roughness = roughness, seed = seed,
+                                    strokeColor = curColor, strokeWidth = curStrokeW, roughness = curRough, seed = seed,
                                 )
                                 ExcaliTool.DIAMOND -> ExcalidrawElement(
                                     id = newId, type = "diamond", x = world.x.toDouble(), y = world.y.toDouble(),
-                                    strokeColor = activeColorHex, strokeWidth = strokeWidth, roughness = roughness, seed = seed,
+                                    strokeColor = curColor, strokeWidth = curStrokeW, roughness = curRough, seed = seed,
                                 )
                                 ExcaliTool.ARROW -> ExcalidrawElement(
                                     id = newId, type = "arrow", x = world.x.toDouble(), y = world.y.toDouble(),
-                                    strokeColor = activeColorHex, strokeWidth = strokeWidth, roughness = roughness, seed = seed,
+                                    strokeColor = curColor, strokeWidth = curStrokeW, roughness = curRough, seed = seed,
                                     points = listOf(listOf(0.0, 0.0), listOf(0.0, 0.0)),
                                 )
                                 else -> null
@@ -255,24 +322,24 @@ fun CanvasEditor(
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            if (activeTool == ExcaliTool.PAN) {
-                                panOffset += dragAmount
+                            if (curTool == ExcaliTool.PAN) {
+                                panOffset = curPan + dragAmount
                                 return@detectDragGestures
                             }
-                            if (activeTool == ExcaliTool.SELECT) {
-                                val selId = selectedId ?: return@detectDragGestures
-                                val dx = dragAmount.x / zoom
-                                val dy = dragAmount.y / zoom
-                                val moved = document.elements.map { el ->
+                            if (curTool == ExcaliTool.SELECT) {
+                                val selId = curSelectedId ?: return@detectDragGestures
+                                val dx = dragAmount.x / curZoom
+                                val dy = dragAmount.y / curZoom
+                                val moved = curDoc.elements.map { el ->
                                     if (el.id == selId) el.copy(x = el.x + dx, y = el.y + dy) else el
                                 }
-                                onDocumentChange(document.copy(elements = moved))
+                                curOnDocChange(curDoc.copy(elements = moved))
                                 return@detectDragGestures
                             }
-                            val world = (change.position - panOffset) / zoom
-                            if (activeTool == ExcaliTool.ERASER) {
-                                findHitElement(document.elements, world)?.let { hit ->
-                                    commitDoc(document.copy(elements = document.elements.filterNot { it.id == hit.id }))
+                            val world = (change.position - curPan) / curZoom
+                            if (curTool == ExcaliTool.ERASER) {
+                                findHitElement(curDoc.elements, world)?.let { hit ->
+                                    commitDoc(curDoc.copy(elements = curDoc.elements.filterNot { it.id == hit.id }))
                                 }
                                 return@detectDragGestures
                             }
@@ -297,7 +364,7 @@ fun CanvasEditor(
                         },
                         onDragEnd = {
                             draftElement?.let { finalized ->
-                                commitDoc(document.copy(elements = document.elements + finalized))
+                                commitDoc(curDoc.copy(elements = curDoc.elements + finalized))
                                 selectedId = finalized.id
                             }
                             draftElement = null
@@ -373,24 +440,36 @@ fun CanvasEditor(
             }
         }
 
-        // 2. Excalidraw-style Floating Top-Center Tool Palette
+        // 2. Draggable Top-Center Tool Palette
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .offset { IntOffset(toolBarOffset.x.roundToInt(), toolBarOffset.y.roundToInt()) }
                 .padding(top = 14.dp)
-                .shadow(6.dp, RoundedCornerShape(12.dp))
-                .clip(RoundedCornerShape(12.dp))
+                .shadow(6.dp, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(panelBg)
-                .border(1.dp, panelBorder, RoundedCornerShape(12.dp))
+                .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        toolBarOffset = clampToolBar(toolBarOffset + dragAmount)
+                    }
+                }
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            PanelDragGrip(
+                tint = fg.copy(alpha = 0.45f),
+                onDrag = { d -> toolBarOffset = clampToolBar(toolBarOffset + d) },
+                onReset = { toolBarOffset = Offset.Zero },
+            )
             ExcaliTool.entries.forEach { tool ->
                 val active = activeTool == tool
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(if (active) accent.copy(alpha = 0.16f) else Color.Transparent)
                         .clickable {
                             activeTool = tool
@@ -413,35 +492,66 @@ fun CanvasEditor(
             }
         }
 
-        // 3. Floating Top-Right PDF & Excalidraw File Actions
+        // 3. Draggable Top-Right PDF & Excalidraw File Actions
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                .offset { IntOffset(fileBarOffset.x.roundToInt(), fileBarOffset.y.roundToInt()) }
                 .padding(top = 14.dp, end = 14.dp)
                 .shadow(4.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
                 .background(panelBg)
                 .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        fileBarOffset = clampFileBar(fileBarOffset + dragAmount)
+                    }
+                }
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            CanvasPillButton("插入 PDF", accent, Color.White, onInsertPdf)
+            PanelDragGrip(
+                tint = fg.copy(alpha = 0.45f),
+                onDrag = { d -> fileBarOffset = clampFileBar(fileBarOffset + d) },
+                onReset = { fileBarOffset = Offset.Zero },
+            )
+            CanvasPillButton("插入 PDF", accent, palette.onPrimary, onInsertPdf)
             CanvasPillButton("导入", panelBg, fg, onImportExcalidraw)
             CanvasPillButton("导出", panelBg, fg, onExportExcalidraw)
         }
 
-        // 4. Floating Left Minimal Style Inspector (Color, Stroke, Roughness)
+        // 4. Draggable Left Minimal Style Inspector (Color, Stroke, Roughness)
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
+                .offset { IntOffset(styleBarOffset.x.roundToInt(), styleBarOffset.y.roundToInt()) }
                 .padding(start = 14.dp)
-                .shadow(4.dp, RoundedCornerShape(12.dp))
-                .clip(RoundedCornerShape(12.dp))
+                .shadow(4.dp, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(panelBg)
-                .border(1.dp, panelBorder, RoundedCornerShape(12.dp))
+                .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        styleBarOffset = clampStyleBar(styleBarOffset + dragAmount)
+                    }
+                }
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PanelDragGrip(
+                    tint = fg.copy(alpha = 0.45f),
+                    onDrag = { d -> styleBarOffset = clampStyleBar(styleBarOffset + d) },
+                    onReset = { styleBarOffset = Offset.Zero },
+                )
+                BasicText("样式", style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = fg.copy(alpha = 0.7f)))
+            }
             BasicText("颜色", style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.65f)))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 excaliPalette.chunked(2).forEach { rowColors ->
@@ -449,15 +559,23 @@ fun CanvasEditor(
                         rowColors.forEach { hex ->
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(5.dp))
                                     .background(parseHexColor(hex))
                                     .border(
-                                        width = if (activeColorHex == hex) 2.5.dp else 1.dp,
+                                        width = if (activeColorHex == hex) 2.dp else 1.dp,
                                         color = if (activeColorHex == hex) accent else panelBorder,
-                                        shape = CircleShape,
+                                        shape = RoundedCornerShape(5.dp),
                                     )
-                                    .clickable { activeColorHex = hex },
+                                    .clickable {
+                                        activeColorHex = hex
+                                        val selId = selectedId
+                                        if (selId != null) {
+                                            commitDoc(document.copy(elements = document.elements.map { el ->
+                                                if (el.id == selId) el.copy(strokeColor = hex) else el
+                                            }))
+                                        }
+                                    },
                             )
                         }
                     }
@@ -481,19 +599,31 @@ fun CanvasEditor(
             }
         }
 
-        // 5. Floating Bottom-Left Zoom & Undo/Redo Bar
+        // 5. Draggable Bottom-Left Zoom & Undo/Redo Bar
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
+                .offset { IntOffset(zoomBarOffset.x.roundToInt(), zoomBarOffset.y.roundToInt()) }
                 .padding(14.dp)
                 .shadow(4.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
                 .background(panelBg)
                 .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        zoomBarOffset = clampZoomBar(zoomBarOffset + dragAmount)
+                    }
+                }
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            PanelDragGrip(
+                tint = fg.copy(alpha = 0.45f),
+                onDrag = { d -> zoomBarOffset = clampZoomBar(zoomBarOffset + d) },
+                onReset = { zoomBarOffset = Offset.Zero },
+            )
             CanvasPillButton("-", Color.Transparent, fg) { zoom = (zoom / 1.15f).coerceAtLeast(0.25f) }
             CanvasPillButton("${(zoom * 100).toInt()}%", Color.Transparent, fg) { zoom = 1f; panOffset = Offset.Zero }
             CanvasPillButton("+", Color.Transparent, fg) { zoom = (zoom * 1.15f).coerceAtMost(4f) }
@@ -511,6 +641,12 @@ fun CanvasEditor(
                 }
             }
             if (selectedId != null) {
+                val selEl = document.elements.firstOrNull { it.id == selectedId }
+                if (selEl != null && selEl.type == "text") {
+                    CanvasPillButton("编辑文字", accent.copy(alpha = 0.14f), accent) {
+                        openTextEditorFor(selEl)
+                    }
+                }
                 CanvasPillButton("删除选中", Color(0x20E03131), Color(0xFFE03131)) {
                     val target = selectedId
                     selectedId = null
@@ -522,39 +658,104 @@ fun CanvasEditor(
 
     MochiDialog(
         visible = pendingTextWorldPos != null,
-        onDismissRequest = { pendingTextWorldPos = null },
-        title = "添加文字批注",
+        onDismissRequest = {
+            pendingTextWorldPos = null
+            editingTextElementId = null
+        },
+        title = if (editingTextElementId != null) "编辑文字批注" else "添加文字批注",
         actions = persistentListOf(
-            MochiDialogAction(label = "取消", role = MochiDialogActionRole.Cancel, onClick = { pendingTextWorldPos = null }),
             MochiDialogAction(
-                label = "添加",
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+                onClick = {
+                    pendingTextWorldPos = null
+                    editingTextElementId = null
+                },
+            ),
+            MochiDialogAction(
+                label = if (editingTextElementId != null) "保存" else "添加",
                 role = MochiDialogActionRole.Primary,
                 onClick = {
                     val pos = pendingTextWorldPos
+                    val editId = editingTextElementId
                     if (pos != null && textDraft.isNotBlank()) {
-                        val el = ExcalidrawElement(
-                            id = "txt-${UUID.randomUUID().toString().take(8)}",
-                            type = "text",
-                            x = pos.x.toDouble(),
-                            y = pos.y.toDouble(),
-                            width = textDraft.length * 14.0,
-                            height = 28.0,
-                            strokeColor = activeColorHex,
-                            text = textDraft,
-                            fontSize = 18.0,
-                        )
-                        commitDoc(document.copy(elements = document.elements + el))
+                        val measured = textMeasurer.measure(textDraft, TextStyle(fontSize = textFontSize.sp))
+                        val w = maxOf(measured.size.width.toDouble() + 12.0, 48.0)
+                        val h = maxOf(measured.size.height.toDouble() + 8.0, textFontSize + 10.0)
+                        if (editId != null) {
+                            commitDoc(
+                                document.copy(
+                                    elements = document.elements.map { el ->
+                                        if (el.id == editId) {
+                                            el.copy(text = textDraft, fontSize = textFontSize, width = w, height = h, strokeColor = activeColorHex)
+                                        } else el
+                                    }
+                                )
+                            )
+                        } else {
+                            val el = ExcalidrawElement(
+                                id = "txt-${UUID.randomUUID().toString().take(8)}",
+                                type = "text",
+                                x = pos.x.toDouble(),
+                                y = pos.y.toDouble(),
+                                width = w,
+                                height = h,
+                                strokeColor = activeColorHex,
+                                text = textDraft,
+                                fontSize = textFontSize,
+                            )
+                            commitDoc(document.copy(elements = document.elements + el))
+                            selectedId = el.id
+                        }
                     }
                     pendingTextWorldPos = null
+                    editingTextElementId = null
                 },
             ),
         ),
     ) {
-        MochiDialogTextField(
-            value = textDraft,
-            onValueChange = { textDraft = it },
-            placeholder = "输入画板或 PDF 批注文字…",
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            MochiDialogTextField(
+                value = textDraft,
+                onValueChange = { textDraft = it },
+                placeholder = "输入画板或 PDF 批注文字…",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText("字号", style = TextStyle(fontSize = 12.sp, color = fg.copy(alpha = 0.7f)))
+                listOf(14.0 to "小", 18.0 to "中", 24.0 to "大", 32.0 to "特大").forEach { (sz, lbl) ->
+                    CanvasPillButton(lbl, if (abs(textFontSize - sz) < 0.5) accent.copy(0.18f) else Color.Transparent, fg) {
+                        textFontSize = sz
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelDragGrip(
+    tint: Color,
+    onDrag: (Offset) -> Unit,
+    onReset: () -> Unit,
+) {
+    val curDrag by rememberUpdatedState(onDrag)
+    val curReset by rememberUpdatedState(onReset)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { curReset() })
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    curDrag(dragAmount)
+                }
+            }
+            .padding(horizontal = 3.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        MochiLucideIcon(name = "grip-vertical", size = 14.dp, tint = tint)
     }
 }
 
