@@ -1,0 +1,35 @@
+app-id: io.github.yukihimeno.Renako
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: renako
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.Settings
+modules:
+  - name: renako
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/renako /app/bin /app/share/applications /app/share/icons/hicolor/256x256/apps
+      - cp -r Renako/* /app/renako/
+      - |
+        cat > /app/bin/renako <<'EOF'
+        #!/bin/sh
+        exec /app/renako/bin/Renako "$@"
+        EOF
+      - chmod +x /app/bin/renako
+      - install -Dm644 io.github.yukihimeno.Renako.desktop /app/share/applications/io.github.yukihimeno.Renako.desktop
+      - install -Dm644 icon.png /app/share/icons/hicolor/256x256/apps/io.github.yukihimeno.Renako.png
+    sources:
+      - type: dir
+        path: ../../app-desktop/build/compose/binaries/main/app
+      - type: file
+        path: ../linux/io.github.yukihimeno.Renako.desktop
+      - type: file
+        path: ../../app-desktop/src/main/resources/icon.png

@@ -1,0 +1,673 @@
+package renako.ui.state
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import renako.core.canvas.ExcalidrawCodec
+import renako.core.canvas.ExcalidrawDocument
+import renako.core.canvas.PdfCanvasPage
+import renako.core.crdt.AutomergeVaultRepository
+import renako.core.grid.GridCodec
+import renako.core.grid.GridDocument
+import renako.core.model.NoteSummary
+import renako.core.model.NoteType
+import renako.core.sync.RemoteStorageBackend
+import renako.core.sync.RenakoSyncEngine
+import renako.core.sync.SyncBackendType
+import renako.core.sync.SyncConfig
+import renako.core.sync.SyncReport
+import renako.core.update.RenakoUpdateChecker
+import renako.core.update.UpdateCheckResult
+import renako.ui.platform.PlatformBridge
+import ui.feice.mochi.basic.MochiNotificationState
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+@Serializable
+data class UiPrefs(
+    val darkMode: Boolean = false,
+    val liquidGlassEnabled: Boolean = false,
+    val scrollEdgeBlurEnabled: Boolean = false,
+    val showExplorer: Boolean = true,
+    val showInspector: Boolean = true,
+    val accentColorMode: String = "DEFAULT", // DEFAULT, SYSTEM, CUSTOM
+    val customAccentHex: String = "#4F46E5",
+    val uiFont: String = "DEFAULT", // DEFAULT, SANS, SERIF, MONO, or system font name
+    val contentFont: String = "DEFAULT",
+)
+
+enum class CloudSyncStatus {
+    DISABLED,
+    SYNCED,
+    PENDING,
+    SYNCING,
+    OFFLINE,
+}
+
+/**
+ * High-performance reactive application state for Renako with Notion-style Seamless Auto-Sync.
+ *
+ * Key invariants:
+ * 1. Typing and drawing NEVER perform synchronous Automerge disk I/O on the UI thread.
+ *    Local mutations flush to Automerge CRDT via a 350ms debounced coroutine on [Dispatchers.IO].
+ * 2. When a remote backend is configured and auto-sync is enabled, edits automatically trigger
+ *    a fast incremental push (1.2s debounce, zero remote directory listings), while an adaptive
+ *    background polling loop silently pulls & CRDT-merges remote edits without toast spam.
+ * 3. Offline edits remain safely persisted in Automerge CRDT and merge automatically on reconnect.
+ */
+class RenakoAppState(
+    vaultDir: File = PlatformBridge.defaultVaultDir(),
+    private val scope: CoroutineScope,
+    val notifications: MochiNotificationState,
+) {
+    val repository = AutomergeVaultRepository(vaultDir)
+    val syncEngine = RenakoSyncEngine(repository)
+
+    var notes by mutableStateOf<List<NoteSummary>>(emptyList())
+        private set
+    var casBlobCount by mutableStateOf(repository.cas.listHashes().size)
+        private set
+
+    // Obsidian-style multi-tab workspace
+    var openTabIds by mutableStateOf<List<String>>(emptyList())
+        private set
+    var selectedNoteId by mutableStateOf<String?>(null)
+        private set
+
+    private val prefsFile = File(vaultDir, "ui_prefs.json")
+    private val prefsJson = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
+    private val initialPrefs = runCatching {
+        if (prefsFile.exists()) prefsJson.decodeFromString<UiPrefs>(prefsFile.readText()) else UiPrefs()
+    }.getOrDefault(UiPrefs())
+
+    var filterType by mutableStateOf<NoteType?>(null)
+    var searchQuery by mutableStateOf("")
+    var darkMode by mutableStateOf(initialPrefs.darkMode)
+    var liquidGlassEnabled by mutableStateOf(initialPrefs.liquidGlassEnabled)
+    var scrollEdgeBlurEnabled by mutableStateOf(initialPrefs.scrollEdgeBlurEnabled)
+    var accentColorMode by mutableStateOf(initialPrefs.accentColorMode)
+    var customAccentHex by mutableStateOf(initialPrefs.customAccentHex)
+    var uiFont by mutableStateOf(initialPrefs.uiFont)
+    var contentFont by mutableStateOf(initialPrefs.contentFont)
+
+    // Update checker state
+    var updateInfo by mutableStateOf<UpdateCheckResult?>(null)
+        private set
+    var isCheckingUpdate by mutableStateOf(false)
+        private set
+    var updateCheckError by mutableStateOf<String?>(null)
+        private set
+
+    // Obsidian desktop panels
+    var showExplorer by mutableStateOf(initialPrefs.showExplorer)
+    var showInspector by mutableStateOf(initialPrefs.showInspector)
+
+    fun saveUiPrefs() {
+        val snap = UiPrefs(
+            darkMode = darkMode,
+            liquidGlassEnabled = liquidGlassEnabled,
+            scrollEdgeBlurEnabled = scrollEdgeBlurEnabled,
+            showExplorer = showExplorer,
+            showInspector = showInspector,
+            accentColorMode = accentColorMode,
+            customAccentHex = customAccentHex,
+            uiFont = uiFont,
+            contentFont = contentFont,
+        )
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                prefsFile.parentFile?.mkdirs()
+                prefsFile.writeText(prefsJson.encodeToString(snap))
+            }
+        }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (isCheckingUpdate) return
+        scope.launch {
+            isCheckingUpdate = true
+            updateCheckError = null
+            val res = RenakoUpdateChecker.checkForUpdates()
+            isCheckingUpdate = false
+            res.fold(
+                onSuccess = { info ->
+                    updateInfo = info
+                    if (info.hasUpdate) {
+                        notify("发现新版本 v${info.latestVersion}", "可在设置中前往下载")
+                    } else if (!silent) {
+                        notify("已是最新版本", "当前版本 v${info.currentVersion}")
+                    }
+                },
+                onFailure = { err ->
+                    updateCheckError = err.message ?: "检查更新失败"
+                    if (!silent) {
+                        notify("检查更新失败", updateCheckError)
+                    }
+                },
+            )
+        }
+    }
+
+    private fun shortBackendLabel(type: SyncBackendType): String = when (type) {
+        SyncBackendType.S3 -> "S3"
+        SyncBackendType.WEBDAV -> "WebDAV"
+        SyncBackendType.LOCAL_FOLDER -> "本地目录"
+        SyncBackendType.NONE -> "本地"
+    }
+
+    // Dialog states
+    var showSettingsDialog by mutableStateOf(false)
+    var showSyncDialog by mutableStateOf(false)
+    var showNewNoteDialog by mutableStateOf(false)
+    var renamingNoteId by mutableStateOf<String?>(null)
+
+    // Active note content states
+    var activeFolioMarkdown by mutableStateOf("")
+        private set
+    var activeCanvasDoc by mutableStateOf(ExcalidrawDocument())
+        private set
+    var activeGridDoc by mutableStateOf(GridDocument())
+        private set
+
+    // Seamless Notion-style sync state
+    var syncConfig by mutableStateOf(syncEngine.loadConfig())
+    var cloudSyncStatus by mutableStateOf(CloudSyncStatus.DISABLED)
+        private set
+    var lastSyncedEpochMs by mutableStateOf<Long?>(null)
+        private set
+    var lastSyncError by mutableStateOf<String?>(null)
+        private set
+    var statusBanner by mutableStateOf<String?>("就绪 (Automerge CRDT / SHA-256 CAS)")
+
+    val isSyncing: Boolean
+        get() = cloudSyncStatus == CloudSyncStatus.SYNCING
+
+    // Debounced async persistence
+    private var pendingSaveJob: Job? = null
+    @Volatile
+    private var pendingSaveAction: (() -> Unit)? = null
+
+    // Seamless auto-sync dirty tracking & coroutines
+    private val dirtyNoteIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val dirtyIndex = AtomicBoolean(false)
+    private val dirtyBlobs = AtomicBoolean(false)
+    private var autoPushJob: Job? = null
+    private var autoSyncLoopJob: Job? = null
+    private var consecutiveFailures = 0
+
+    init {
+        repository.seedDemoNotesIfEmpty()
+        notes = repository.listNotes()
+        casBlobCount = repository.cas.listHashes().size
+        val initial = notes.firstOrNull { it.meta.type == NoteType.FOLIO } ?: notes.firstOrNull()
+        initial?.let { selectNote(it.meta.id) }
+        restartAutoSyncLoop()
+    }
+
+    val filteredNotes: List<NoteSummary>
+        get() = notes.filter { item ->
+            val matchType = filterType == null || item.meta.type == filterType
+            val q = searchQuery.trim()
+            val matchQuery = q.isEmpty() ||
+                item.meta.title.contains(q, ignoreCase = true) ||
+                item.preview.contains(q, ignoreCase = true) ||
+                item.meta.tags.any { it.contains(q, ignoreCase = true) }
+            matchType && matchQuery
+        }
+
+    val selectedNote: NoteSummary?
+        get() = notes.firstOrNull { it.meta.id == selectedNoteId }
+
+    val openTabs: List<NoteSummary>
+        get() = openTabIds.mapNotNull { id -> notes.firstOrNull { it.meta.id == id } }
+
+    fun notify(title: String, subtitle: String? = null) {
+        statusBanner = if (subtitle != null) "$title - $subtitle" else title
+        notifications.show(title = title, subtitle = subtitle)
+    }
+
+    fun flushPendingSave() {
+        pendingSaveJob?.cancel()
+        pendingSaveJob = null
+        val action = pendingSaveAction
+        pendingSaveAction = null
+        action?.invoke()
+    }
+
+    fun shutdown() {
+        autoPushJob?.cancel()
+        autoSyncLoopJob?.cancel()
+        flushPendingSave()
+    }
+
+    private fun scheduleAsyncSave(noteId: String? = null, action: () -> Unit) {
+        pendingSaveAction = action
+        pendingSaveJob?.cancel()
+        if (noteId != null) dirtyNoteIds.add(noteId)
+        pendingSaveJob = scope.launch(Dispatchers.IO) {
+            delay(350)
+            val toRun = pendingSaveAction
+            pendingSaveAction = null
+            toRun?.invoke()
+            scheduleAutoPush()
+        }
+    }
+
+    private fun markDirtyAndAutoPush(noteId: String? = null, index: Boolean = false, blobs: Boolean = false) {
+        if (noteId != null) dirtyNoteIds.add(noteId)
+        if (index) dirtyIndex.set(true)
+        if (blobs) dirtyBlobs.set(true)
+        scheduleAutoPush()
+    }
+
+    /**
+     * Notion-style fast debounced background push (~1.2s after last edit).
+     * Uses [RenakoSyncEngine.pushIncremental] with ZERO remote listKeys round-trips.
+     */
+    private fun scheduleAutoPush() {
+        val cfg = syncConfig
+        val backend = cfg.buildBackend() ?: return
+        if (!cfg.autoSyncEnabled) return
+
+        if (cloudSyncStatus != CloudSyncStatus.SYNCING) {
+            cloudSyncStatus = CloudSyncStatus.PENDING
+        }
+
+        autoPushJob?.cancel()
+        autoPushJob = scope.launch(Dispatchers.IO) {
+            delay(1200)
+            flushPendingSave()
+            val notesSnapshot = dirtyNoteIds.toSet()
+            dirtyNoteIds.removeAll(notesSnapshot)
+            val pushIdx = dirtyIndex.getAndSet(false)
+            val pushBlob = dirtyBlobs.getAndSet(false)
+            if (notesSnapshot.isEmpty() && !pushIdx && !pushBlob) {
+                withContext(Dispatchers.Main) {
+                    if (cloudSyncStatus == CloudSyncStatus.PENDING) {
+                        cloudSyncStatus = CloudSyncStatus.SYNCED
+                    }
+                }
+                return@launch
+            }
+
+            withContext(Dispatchers.Main) { cloudSyncStatus = CloudSyncStatus.SYNCING }
+            val report = syncEngine.pushIncremental(backend, notesSnapshot, pushIdx, pushBlob)
+            withContext(Dispatchers.Main) {
+                if (report.isSuccess) {
+                    consecutiveFailures = 0
+                    lastSyncError = null
+                    lastSyncedEpochMs = System.currentTimeMillis()
+                    cloudSyncStatus = if (dirtyNoteIds.isNotEmpty() || dirtyIndex.get() || dirtyBlobs.get()) {
+                        CloudSyncStatus.PENDING
+                    } else {
+                        CloudSyncStatus.SYNCED
+                    }
+                    statusBanner = "已自动同步 (${shortBackendLabel(syncConfig.type)})"
+                } else {
+                    // Restore dirty flags so offline edits are pushed automatically on reconnect
+                    dirtyNoteIds.addAll(notesSnapshot)
+                    if (pushIdx) dirtyIndex.set(true)
+                    if (pushBlob) dirtyBlobs.set(true)
+                    consecutiveFailures++
+                    lastSyncError = report.errors.firstOrNull()
+                    cloudSyncStatus = CloudSyncStatus.OFFLINE
+                    statusBanner = "离线，修改已保存在本地 CRDT"
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts or restarts the silent background CRDT pull/merge loop.
+     * Adapts interval with exponential backoff when offline, and hot-merges remote edits silently.
+     */
+    private fun restartAutoSyncLoop() {
+        autoSyncLoopJob?.cancel()
+        val cfg = syncConfig
+        val backend = cfg.buildBackend()
+        if (backend == null || !cfg.autoSyncEnabled) {
+            cloudSyncStatus = CloudSyncStatus.DISABLED
+            return
+        }
+
+        cloudSyncStatus = CloudSyncStatus.SYNCED
+        autoSyncLoopJob = scope.launch(Dispatchers.IO) {
+            // Brief settle delay on startup so UI renders immediately
+            delay(400)
+            while (isActive) {
+                performFullSyncInternal(backend, userInitiated = false)
+                val baseMs = cfg.syncIntervalSeconds.coerceIn(3, 120) * 1000L
+                val waitMs = if (consecutiveFailures == 0) {
+                    baseMs
+                } else {
+                    (baseMs * (1L shl consecutiveFailures.coerceAtMost(3))).coerceAtMost(60_000L)
+                }
+                delay(waitMs)
+            }
+        }
+    }
+
+    private suspend fun performFullSyncInternal(
+        backend: RemoteStorageBackend,
+        userInitiated: Boolean,
+    ) {
+        flushPendingSave()
+        withContext(Dispatchers.Main) {
+            cloudSyncStatus = CloudSyncStatus.SYNCING
+            if (userInitiated) statusBanner = "正在同步 (${shortBackendLabel(syncConfig.type)})…"
+        }
+
+        val report = syncEngine.sync(backend)
+
+        withContext(Dispatchers.Main) {
+            if (report.isSuccess) {
+                consecutiveFailures = 0
+                lastSyncError = null
+                lastSyncedEpochMs = System.currentTimeMillis()
+                dirtyNoteIds.clear()
+                dirtyIndex.set(false)
+                dirtyBlobs.set(false)
+                cloudSyncStatus = CloudSyncStatus.SYNCED
+                applyRemoteChangesQuietly(report)
+                val backendLabel = shortBackendLabel(syncConfig.type)
+                statusBanner = if (report.hasRemoteChanges) {
+                    "已同步云端更新 ($backendLabel)"
+                } else {
+                    "已同步 ($backendLabel)"
+                }
+                if (userInitiated) {
+                    notify(
+                        "同步完成",
+                        "合并 ${report.mergedDocs} / 上传 ${report.uploadedDocs} / 资源 ↓${report.downloadedBlobs} ↑${report.uploadedBlobs}",
+                    )
+                }
+            } else {
+                consecutiveFailures++
+                lastSyncError = report.errors.firstOrNull()
+                cloudSyncStatus = CloudSyncStatus.OFFLINE
+                statusBanner = "离线，修改已保存在本地 CRDT"
+                if (userInitiated) {
+                    notify("同步出错", report.errors.firstOrNull())
+                }
+            }
+        }
+    }
+
+    /**
+     * Hot-merges remote Automerge CRDT updates into the active UI state without flickering
+     * or disturbing the user if nothing actually changed.
+     */
+    private fun applyRemoteChangesQuietly(report: SyncReport) {
+        if (!report.hasRemoteChanges) return
+        notes = repository.listNotes()
+        casBlobCount = repository.cas.listHashes().size
+        val validIds = notes.map { it.meta.id }.toSet()
+        openTabIds = openTabIds.filter { it in validIds }
+        if (selectedNoteId !in validIds) {
+            selectedNoteId = openTabIds.lastOrNull() ?: notes.firstOrNull()?.meta?.id
+            loadActiveNoteContent()
+            return
+        }
+        val activeId = selectedNoteId ?: return
+        if (activeId in report.mergedNoteIds || report.downloadedBlobs > 0) {
+            val note = selectedNote ?: return
+            when (note.meta.type) {
+                NoteType.FOLIO -> {
+                    val merged = repository.readFolioContent(activeId)
+                    if (merged != activeFolioMarkdown) activeFolioMarkdown = merged
+                }
+                NoteType.CANVAS -> {
+                    val merged = repository.readCanvasDocument(activeId)
+                    if (merged != activeCanvasDoc) activeCanvasDoc = merged
+                }
+                NoteType.GRID -> {
+                    val merged = repository.readGridDocument(activeId)
+                    if (merged != activeGridDoc) activeGridDoc = merged
+                }
+            }
+        }
+    }
+
+    fun reloadNotes() {
+        notes = repository.listNotes()
+        casBlobCount = repository.cas.listHashes().size
+        val validIds = notes.map { it.meta.id }.toSet()
+        openTabIds = openTabIds.filter { it in validIds }
+        if (selectedNoteId !in validIds) {
+            selectedNoteId = openTabIds.lastOrNull() ?: notes.firstOrNull()?.meta?.id
+        }
+        val cur = selectedNoteId
+        if (cur != null && cur !in openTabIds) {
+            openTabIds = openTabIds + cur
+        }
+        loadActiveNoteContent()
+    }
+
+    fun selectNote(noteId: String?) {
+        if (noteId == selectedNoteId && (noteId == null || noteId in openTabIds)) return
+        flushPendingSave()
+        selectedNoteId = noteId
+        if (noteId != null && noteId !in openTabIds) {
+            openTabIds = openTabIds + noteId
+        }
+        loadActiveNoteContent()
+    }
+
+    fun closeTab(noteId: String) {
+        flushPendingSave()
+        val idx = openTabIds.indexOf(noteId)
+        openTabIds = openTabIds.filterNot { it == noteId }
+        if (selectedNoteId == noteId) {
+            selectedNoteId = openTabIds.getOrNull((idx - 1).coerceAtLeast(0))
+            loadActiveNoteContent()
+        }
+    }
+
+    private fun loadActiveNoteContent() {
+        val note = selectedNote ?: return
+        when (note.meta.type) {
+            NoteType.FOLIO -> activeFolioMarkdown = repository.readFolioContent(note.meta.id)
+            NoteType.CANVAS -> activeCanvasDoc = repository.readCanvasDocument(note.meta.id)
+            NoteType.GRID -> activeGridDoc = repository.readGridDocument(note.meta.id)
+        }
+    }
+
+    fun createNote(type: NoteType, title: String) {
+        flushPendingSave()
+        val meta = repository.createNote(type, title)
+        reloadNotes()
+        selectNote(meta.id)
+        markDirtyAndAutoPush(noteId = meta.id, index = true)
+        notify("已新建${type.zhName}", meta.title)
+    }
+
+    fun renameNote(noteId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        notes = notes.map {
+            if (it.meta.id == noteId) it.copy(meta = it.meta.copy(title = clean)) else it
+        }
+        scope.launch(Dispatchers.IO) {
+            repository.renameNote(noteId, clean)
+            markDirtyAndAutoPush(index = true)
+        }
+    }
+
+    fun togglePin(noteId: String) {
+        flushPendingSave()
+        repository.togglePin(noteId)
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun deleteNote(noteId: String) {
+        flushPendingSave()
+        repository.deleteNote(noteId)
+        openTabIds = openTabIds.filterNot { it == noteId }
+        if (selectedNoteId == noteId) {
+            selectedNoteId = openTabIds.lastOrNull()
+        }
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+        notify("已移至回收站")
+    }
+
+    fun updateFolioMarkdown(markdown: String) {
+        activeFolioMarkdown = markdown
+        val id = selectedNoteId ?: return
+        // Do NOT recreate `notes` list on every keystroke (prevents full Sidebar recomposition!)
+        scheduleAsyncSave(noteId = id) {
+            repository.updateFolioContent(id, markdown)
+        }
+    }
+
+    fun updateCanvasDocument(doc: ExcalidrawDocument) {
+        activeCanvasDoc = doc
+        val id = selectedNoteId ?: return
+        scheduleAsyncSave(noteId = id) {
+            repository.updateCanvasDocument(id, doc)
+        }
+    }
+
+    fun updateGridCell(address: String, rawValue: String) {
+        val id = selectedNoteId ?: return
+        val key = address.uppercase()
+        val newCells = activeGridDoc.cells.toMutableMap()
+        if (rawValue.isEmpty()) newCells.remove(key) else newCells[key] = rawValue
+        val updated = activeGridDoc.copy(cells = newCells)
+        activeGridDoc = updated
+        scheduleAsyncSave(noteId = id) {
+            repository.updateGridDocument(id, updated)
+        }
+    }
+
+    fun updateGridSize(rows: Int, cols: Int) {
+        val id = selectedNoteId ?: return
+        val updated = activeGridDoc.copy(rowCount = rows, colCount = cols)
+        activeGridDoc = updated
+        scheduleAsyncSave(noteId = id) {
+            repository.updateGridDocument(id, updated)
+        }
+    }
+
+    fun navigateByWikilink(targetTitle: String) {
+        val target = notes.firstOrNull { it.meta.title.equals(targetTitle, ignoreCase = true) }
+        if (target != null) {
+            selectNote(target.meta.id)
+        } else {
+            createNote(NoteType.FOLIO, targetTitle)
+        }
+    }
+
+    fun importImageIntoFolio() {
+        val id = selectedNoteId ?: return
+        scope.launch {
+            val picked = PlatformBridge.pickFile("插入图片（SHA-256 内容寻址）", listOf("png", "jpg", "jpeg", "webp", "gif"))
+                ?: return@launch
+            val ref = withContext(Dispatchers.IO) {
+                repository.cas.put(picked.bytes, picked.fileName, picked.mimeType)
+            }
+            casBlobCount = repository.cas.listHashes().size
+            updateFolioMarkdown(activeFolioMarkdown.trimEnd() + "\n\n![${ref.fileName}](${ref.uri})\n")
+            markDirtyAndAutoPush(noteId = id, blobs = true)
+            notify("图片已存入 CAS", "SHA-256: ${ref.sha256.take(12)}…")
+        }
+    }
+
+    fun importPdfIntoCanvas() {
+        val id = selectedNoteId ?: return
+        scope.launch {
+            val picked = PlatformBridge.pickFile("插入 PDF 并批注（SHA-256 内容寻址）", listOf("pdf"))
+                ?: return@launch
+            val (ref, pageCount) = withContext(Dispatchers.IO) {
+                val blobRef = repository.cas.put(picked.bytes, picked.fileName, "application/pdf")
+                val count = PlatformBridge.getPdfPageCount(picked.bytes).coerceAtLeast(1)
+                blobRef to count
+            }
+            val startY = (activeCanvasDoc.renakoPdfPages.maxOfOrNull { it.y + it.height + 36.0 } ?: 40.0)
+            val pagesToAdd = (0 until minOf(pageCount, 20)).map { idx ->
+                PdfCanvasPage(
+                    id = "pdf-${UUID.randomUUID().toString().take(8)}-p$idx",
+                    pdfBlobSha256 = ref.sha256,
+                    fileName = ref.fileName,
+                    pageIndex = idx,
+                    totalPages = pageCount,
+                    x = 40.0,
+                    y = startY + idx * (842.0 + 32.0),
+                    width = 595.0,
+                    height = 842.0,
+                )
+            }
+            updateCanvasDocument(activeCanvasDoc.copy(renakoPdfPages = activeCanvasDoc.renakoPdfPages + pagesToAdd))
+            casBlobCount = repository.cas.listHashes().size
+            markDirtyAndAutoPush(noteId = id, blobs = true)
+            notify("已插入 PDF 批注", "${ref.fileName}（$pageCount 页）")
+        }
+    }
+
+    fun importExcalidrawIntoCanvas() {
+        if (selectedNoteId == null) return
+        scope.launch {
+            val picked = PlatformBridge.pickFile("导入 Excalidraw 文件", listOf("excalidraw", "json"))
+                ?: return@launch
+            val parsed = runCatching { ExcalidrawCodec.decode(picked.bytes.decodeToString()) }.getOrNull()
+            if (parsed != null) {
+                updateCanvasDocument(parsed)
+                notify("已导入 Excalidraw", "${picked.fileName}（${parsed.elements.size} 个图形）")
+            } else {
+                notify("导入失败", "无法解析 ${picked.fileName}")
+            }
+        }
+    }
+
+    fun exportNote(noteId: String? = selectedNoteId) {
+        val id = noteId ?: return
+        val meta = notes.firstOrNull { it.meta.id == id }?.meta ?: return
+        flushPendingSave()
+        scope.launch {
+            val (fileName, content) = withContext(Dispatchers.IO) {
+                when (meta.type) {
+                    NoteType.FOLIO -> "${meta.title}.md" to repository.readFolioContent(id)
+                    NoteType.CANVAS -> "${meta.title}.excalidraw" to ExcalidrawCodec.encode(repository.readCanvasDocument(id))
+                    NoteType.GRID -> "${meta.title}.csv" to GridCodec.exportCsv(repository.readGridDocument(id), evaluateFormulas = true)
+                }
+            }
+            val ok = PlatformBridge.exportTextFile(fileName, content)
+            if (ok) notify("导出成功", fileName)
+        }
+    }
+
+    fun saveSyncConfig(config: SyncConfig) {
+        syncConfig = config
+        consecutiveFailures = 0
+        scope.launch(Dispatchers.IO) {
+            syncEngine.saveConfig(config)
+        }
+        restartAutoSyncLoop()
+    }
+
+    fun syncNow() {
+        val backend = syncConfig.buildBackend()
+        if (backend == null) {
+            showSyncDialog = true
+            notify("请先配置同步后端", "支持 S3 / WebDAV / 本地目录")
+            return
+        }
+        if (isSyncing) return
+        scope.launch(Dispatchers.IO) {
+            performFullSyncInternal(backend, userInitiated = true)
+        }
+    }
+}
