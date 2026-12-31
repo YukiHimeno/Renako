@@ -97,7 +97,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Windows MSI and Distributable
-        run: ./gradlew :app-desktop:packageMsi :app-desktop:createDistributable --no-daemon
+        shell: pwsh
+        run: |
+          ./gradlew :app-desktop:packageMsi :app-desktop:createDistributable --no-daemon 2>&1 | Tee-Object -FilePath build_win.log
+          if ($LASTEXITCODE -ne 0) {
+            $err = (Get-Content build_win.log | Select-String -Pattern "FAILURE:|What went wrong|e:|Exception|ERROR:" -Context 0,2 | Select-Object -Last 10) -join " | "
+            Write-Host "::error::Windows build failed: $err"
+            exit 1
+          }
 
       - name: Package Windows artifacts
         shell: pwsh
@@ -147,7 +154,12 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then VERSION="1.0.0"; fi
-          ./gradlew :app-android:assembleRelease --no-daemon
+          set -o pipefail
+          if ! ./gradlew :app-android:assembleRelease --no-daemon 2>&1 | tee build_android.log; then
+            ERR=$(grep -E "e: |FAILURE:|What went wrong|Exception" build_android.log | tail -n 12 | tr '\n' ' ')
+            echo "::error::Android build failed: $ERR"
+            exit 1
+          fi
           mkdir -p dist-android
           cp app-android/build/outputs/apk/release/app-android-release.apk "dist-android/Renako-${VERSION}-android-signed.apk"
           ls -lh dist-android/

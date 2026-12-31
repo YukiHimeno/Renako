@@ -35,7 +35,7 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
             packageName = "Renako"
             packageVersion = "1.0.0"
-            description = "Renako — 全平台本地优先 CRDT 笔记软件（笺纸 / 绘板 / 算表）"
+            description = "Renako - Local-first CRDT Note-taking App"
             vendor = "Renako"
             includeAllModules = true
             linux {

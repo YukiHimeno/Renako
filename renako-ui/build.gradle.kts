@@ -15,6 +15,10 @@ val hasAndroidSdk: Boolean = run {
     }
 }
 
+if (hasAndroidSdk) {
+    apply(plugin = "com.android.library")
+}
+
 kotlin {
     jvmToolchain {
         languageVersion.set(JavaLanguageVersion.of(21))
@@ -24,6 +28,14 @@ kotlin {
     jvm {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+        }
+    }
+
+    if (hasAndroidSdk) {
+        androidTarget {
+            compilerOptions {
+                jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+            }
         }
     }
 
@@ -44,6 +56,20 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.pdfbox)
             implementation(libs.jlatexmath)
+        }
+    }
+}
+
+if (hasAndroidSdk) {
+    extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
+        namespace = "renako.ui"
+        compileSdk = 36
+        defaultConfig {
+            minSdk = 26
+        }
+        compileOptions {
+            sourceCompatibility = JavaVersion.VERSION_21
+            targetCompatibility = JavaVersion.VERSION_21
         }
     }
 }
