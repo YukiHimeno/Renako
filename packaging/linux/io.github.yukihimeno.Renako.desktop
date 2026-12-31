@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Renako
+Comment=Local-first CRDT note-taking app (Folio, Canvas, Grid)
+Exec=Renako %u
+Icon=io.github.yukihimeno.Renako
+Terminal=false
+Categories=Office;Utility;
+Keywords=Notes;Markdown;Excalidraw;Spreadsheet;CRDT;
+StartupWMClass=renako.desktop.MainKt

@@ -1,0 +1,188 @@
+name: Build & Release Renako
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux (deb / rpm / AppImage / Flatpak)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Linux packaging tools (rpm, flatpak, fuse)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm fakeroot flatpak flatpak-builder desktop-file-utils libfuse2t64
+
+      - name: Run core tests
+        run: ./gradlew :renako-core:test --no-daemon
+
+      - name: Build Linux distributable, DEB and RPM
+        run: ./gradlew :app-desktop:createDistributable :app-desktop:packageDeb :app-desktop:packageRpm --no-daemon
+
+      - name: Build AppImage
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then VERSION="1.0.0"; fi
+          APPDIR="$RUNNER_TEMP/Renako.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          cp -r app-desktop/build/compose/binaries/main/app/Renako/* "$APPDIR/"
+          cp app-desktop/src/main/resources/icon.png "$APPDIR/io.github.yukihimeno.Renako.png"
+          cp app-desktop/src/main/resources/icon.png "$APPDIR/.DirIcon"
+          cp packaging/linux/io.github.yukihimeno.Renako.desktop "$APPDIR/io.github.yukihimeno.Renako.desktop"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/bin/Renako" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          mkdir -p dist-linux
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" "$APPDIR" "dist-linux/Renako-${VERSION}-x86_64.AppImage"
+
+      - name: Build Flatpak bundle
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then VERSION="1.0.0"; fi
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+          flatpak-builder --user --force-clean --repo="$RUNNER_TEMP/fp-repo" "$RUNNER_TEMP/fp-build" packaging/flatpak/io.github.yukihimeno.Renako.yml
+          mkdir -p dist-linux
+          flatpak build-bundle "$RUNNER_TEMP/fp-repo" "dist-linux/Renako-${VERSION}-x86_64.flatpak" io.github.yukihimeno.Renako
+
+      - name: Collect Linux packages
+        run: |
+          mkdir -p dist-linux
+          cp app-desktop/build/compose/binaries/main/deb/*.deb dist-linux/ || true
+          cp app-desktop/build/compose/binaries/main/rpm/*.rpm dist-linux/ || true
+          ls -lh dist-linux/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: renako-linux
+          path: dist-linux/*
+
+  build-windows:
+    name: Windows (MSI & Portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Windows MSI and Distributable
+        shell: pwsh
+        run: |
+          ./gradlew :app-desktop:packageMsi :app-desktop:createDistributable --no-daemon 2>&1 | Tee-Object -FilePath build_win.log
+          if ($LASTEXITCODE -ne 0) {
+            $err = (Get-Content build_win.log | Select-String -Pattern "FAILURE:|What went wrong|e:|Exception|ERROR:" -Context 0,2 | Select-Object -Last 10) -join " | "
+            Write-Host "::error::Windows build failed: $err"
+            exit 1
+          }
+
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Copy-Item app-desktop/build/compose/binaries/main/msi/*.msi dist-windows/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path app-desktop/build/compose/binaries/main/app/Renako/* -DestinationPath dist-windows/Renako-windows-x64-portable.zip -Force
+          Get-ChildItem dist-windows/
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: renako-windows
+          path: dist-windows/*
+
+  build-android:
+    name: Android (Signed Release APK)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode fixed release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/renako-release.jks"
+
+      - name: Build Signed Android Release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/renako-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then VERSION="1.0.0"; fi
+          set -o pipefail
+          if ! ./gradlew :app-android:assembleRelease --no-daemon 2>&1 | tee build_android.log; then
+            ERR=$(grep -E "e: |FAILURE:|What went wrong|Exception" build_android.log | tail -n 12 | tr '\n' ' ')
+            echo "::error::Android build failed: $ERR"
+            exit 1
+          fi
+          mkdir -p dist-android
+          cp app-android/build/outputs/apk/release/app-android-release.apk "dist-android/Renako-${VERSION}-android-signed.apk"
+          ls -lh dist-android/
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: renako-android
+          path: dist-android/*
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-windows, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: all-artifacts/*
