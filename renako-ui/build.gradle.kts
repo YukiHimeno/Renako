@@ -61,6 +61,11 @@ kotlin {
             implementation(kotlin("test"))
             implementation(compose.desktop.currentOs)
         }
+        if (hasAndroidSdk) {
+            androidMain.dependencies {
+                implementation(libs.androidx.core.ktx)
+            }
+        }
     }
 }
 
