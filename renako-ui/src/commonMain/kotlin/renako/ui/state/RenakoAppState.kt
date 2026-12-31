@@ -421,7 +421,7 @@ class RenakoAppState(
             return
         }
         val activeId = selectedNoteId ?: return
-        if (activeId in report.mergedNoteIds || report.downloadedBlobs > 0) {
+        if (activeId in report.mergedNoteIds || report.indexChanged || report.downloadedBlobs > 0) {
             val note = selectedNote ?: return
             when (note.meta.type) {
                 NoteType.FOLIO -> {

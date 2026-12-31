@@ -74,7 +74,7 @@ private fun parseMermaid(source: String): ParsedMermaid {
 
         fun registerNode(token: String): String {
             val t = token.trim()
-            val diamond = Regex("^([A-Za-z0-9_]+)\\{(.+)}$").matchEntire(t)
+            val diamond = Regex("^([A-Za-z0-9_]+)\\{(.+)\\}$").matchEntire(t)
             if (diamond != null) {
                 val (id, lbl) = diamond.destructured
                 nodeMap[id] = FlowNode(id, lbl.trim('"'), NodeShape.DIAMOND)
@@ -92,7 +92,7 @@ private fun parseMermaid(source: String): ParsedMermaid {
                 nodeMap[id] = FlowNode(id, lbl.trim('"'), NodeShape.ROUND)
                 return id
             }
-            val rect = Regex("^([A-Za-z0-9_]+)\\[(.+)]$").matchEntire(t)
+            val rect = Regex("^([A-Za-z0-9_]+)\\[(.+)\\]$").matchEntire(t)
             if (rect != null) {
                 val (id, lbl) = rect.destructured
                 nodeMap[id] = FlowNode(id, lbl.trim('"'), NodeShape.RECT)

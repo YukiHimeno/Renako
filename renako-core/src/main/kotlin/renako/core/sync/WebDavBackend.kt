@@ -2,18 +2,19 @@ package renako.core.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 
 /**
- * Standard WebDAV backend using JDK HttpClient (native PROPFIND / MKCOL support,
- * zero reflection, compatible with JDK 21 strong encapsulation).
+ * Standard WebDAV backend using OkHttp (works identically on JDK 21 Desktop AND Android 8-16,
+ * native PROPFIND / MKCOL / OPTIONS support with zero reflection).
  *
  * Works with Nextcloud, OwnCloud, Alist, Jianguoyun (坚果云), Nginx WebDAV, Caddy WebDAV, etc.
  */
@@ -25,9 +26,11 @@ class WebDavBackend(
     private val normalizedBase: String = normalizeBaseUrl(baseUrl)
     override val displayName: String = "WebDAV($normalizedBase)"
 
-    private val client: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build()
 
     private val authHeader: String? =
@@ -65,13 +68,14 @@ class WebDavBackend(
 
     override suspend fun get(key: String): ByteArray? = withContext(Dispatchers.IO) {
         val req = requestBuilder(buildUrl(key.trimStart('/')))
-            .GET()
+            .get()
             .build()
-        val resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
-        when (resp.statusCode()) {
-            in 200..299 -> resp.body()
-            404 -> null
-            else -> error("WebDAV GET failed (HTTP ${resp.statusCode()}) for $key")
+        client.newCall(req).execute().use { resp ->
+            when (resp.code) {
+                in 200..299 -> resp.body?.bytes() ?: ByteArray(0)
+                404 -> null
+                else -> error("WebDAV GET failed (HTTP ${resp.code}) for $key")
+            }
         }
     }
 
@@ -79,45 +83,44 @@ class WebDavBackend(
         val cleanKey = key.trimStart('/')
         ensureParentCollections(cleanKey)
         val req = requestBuilder(buildUrl(cleanKey))
-            .header("Content-Type", contentType)
-            .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+            .put(bytes.toRequestBody(contentType.toMediaType()))
             .build()
-        val resp = client.send(req, HttpResponse.BodyHandlers.ofString())
-        if (resp.statusCode() !in 200..299) {
-            error("WebDAV PUT failed (HTTP ${resp.statusCode()}) for $cleanKey: ${resp.body().take(200)}")
+        client.newCall(req).execute().use { resp ->
+            if (resp.code !in 200..299) {
+                val body = resp.body?.string().orEmpty().take(200)
+                error("WebDAV PUT failed (HTTP ${resp.code}) for $cleanKey: $body")
+            }
         }
     }
 
     override suspend fun exists(key: String): Boolean = withContext(Dispatchers.IO) {
         val req = requestBuilder(buildUrl(key.trimStart('/')))
-            .method("HEAD", HttpRequest.BodyPublishers.noBody())
+            .head()
             .build()
-        val resp = client.send(req, HttpResponse.BodyHandlers.discarding())
-        resp.statusCode() in 200..299
+        client.newCall(req).execute().use { resp ->
+            resp.code in 200..299
+        }
     }
 
     override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val req = requestBuilder("$normalizedBase/")
-                .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+                .method("OPTIONS", null)
                 .build()
-            val resp = client.send(req, HttpResponse.BodyHandlers.discarding())
-            val code = resp.statusCode()
+            val code = client.newCall(req).execute().use { it.code }
             if (code == 401 || code == 403) {
                 error("认证失败 (HTTP $code)，请检查用户名与密码/应用专用密码")
             }
             if (code !in 200..299 && code != 207) {
-                // Fallback to PROPFIND Depth:0 (some WebDAV servers disallow OPTIONS)
                 val pf = requestBuilder("$normalizedBase/")
                     .header("Depth", "0")
-                    .header("Content-Type", "application/xml; charset=utf-8")
-                    .method("PROPFIND", HttpRequest.BodyPublishers.ofString(PROPFIND_BODY))
+                    .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
                     .build()
-                val pfResp = client.send(pf, HttpResponse.BodyHandlers.discarding())
-                check(pfResp.statusCode() in 200..299 || pfResp.statusCode() == 207) {
-                    "WebDAV 服务返回 HTTP ${pfResp.statusCode()}"
+                val pfCode = client.newCall(pf).execute().use { it.code }
+                check(pfCode in 200..299 || pfCode == 207) {
+                    "WebDAV 服务返回 HTTP $pfCode"
                 }
-                return@runCatching "WebDAV 连接成功 (HTTP ${pfResp.statusCode()})"
+                return@runCatching "WebDAV 连接成功 (HTTP $pfCode)"
             }
             "WebDAV 连接成功 (HTTP $code)"
         }
@@ -131,58 +134,79 @@ class WebDavBackend(
             if (acc.isNotEmpty()) acc.append("/")
             acc.append(parts[i])
             val req = requestBuilder(buildUrl(acc.toString(), trailingSlash = true))
-                .method("MKCOL", HttpRequest.BodyPublishers.noBody())
+                .method("MKCOL", EMPTY_BODY)
                 .build()
             // 201 Created, 405 Method Not Allowed (already exists), 301/409 are safe to continue
-            client.send(req, HttpResponse.BodyHandlers.discarding())
+            client.newCall(req).execute().close()
         }
     }
 
     private fun propfindDepth1(url: String): List<Pair<String, Boolean>>? {
         val req = requestBuilder(url)
             .header("Depth", "1")
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .method("PROPFIND", HttpRequest.BodyPublishers.ofString(PROPFIND_BODY))
+            .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
             .build()
-        val resp = client.send(req, HttpResponse.BodyHandlers.ofString(Charsets.UTF_8))
-        val code = resp.statusCode()
-        if (code == 404) return null
-        if (code == 401 || code == 403) {
-            error("WebDAV 认证失败 (HTTP $code)")
+        client.newCall(req).execute().use { resp ->
+            val code = resp.code
+            if (code == 404) return null
+            if (code == 401 || code == 403) {
+                error("WebDAV 认证失败 (HTTP $code)")
+            }
+            if (code !in 200..299 && code != 207) return null
+            val xml = resp.body?.string().orEmpty()
+            return parsePropfindXml(xml)
         }
-        if (code !in 200..299 && code != 207) return null
-        return parsePropfindXml(resp.body())
     }
 
     private fun parsePropfindXml(xml: String): List<Pair<String, Boolean>> {
         val responseRegex = Regex(
             "<(?:[a-zA-Z0-9_-]+:)?response\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?response>",
-            RegexOption.DOT_MATCHES_ALL,
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
         val hrefRegex = Regex(
             "<(?:[a-zA-Z0-9_-]+:)?href\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?href>",
-            RegexOption.DOT_MATCHES_ALL,
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
-        val collectionRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?collection\\s*/?>")
+        val collectionRegex = Regex(
+            "<(?:[a-zA-Z0-9_-]+:)?collection\\b[^>]*/?>",
+            RegexOption.IGNORE_CASE,
+        )
         return responseRegex.findAll(xml).mapNotNull { m ->
             val body = m.groupValues[1]
-            val href = hrefRegex.find(body)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
-            val isCol = collectionRegex.containsMatchIn(body)
-            URLDecoder.decode(href, Charsets.UTF_8) to isCol
+            val rawHref = hrefRegex.find(body)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
+            val decodedHref = runCatching { URLDecoder.decode(rawHref, Charsets.UTF_8.name()) }.getOrDefault(rawHref)
+            val isCol = collectionRegex.containsMatchIn(body) || decodedHref.endsWith("/")
+            decodedHref to isCol
         }.toList()
     }
 
     private fun extractRelativePath(href: String): String? {
-        val basePath = URI(normalizedBase).path.trimEnd('/')
-        val hrefPath = runCatching { URI(href).path }.getOrDefault(href).trimEnd('/')
-        if (basePath.isNotEmpty() && !hrefPath.startsWith(basePath)) return null
-        return hrefPath.removePrefix(basePath).trimStart('/')
+        val basePath = runCatching {
+            URLDecoder.decode(URI(normalizedBase).rawPath.orEmpty(), Charsets.UTF_8.name())
+        }.getOrDefault(URI(normalizedBase).path.orEmpty()).trimEnd('/')
+
+        val rawHrefPath = runCatching {
+            if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
+                URI(href).path
+            } else {
+                href.substringBefore("?")
+            }
+        }.getOrDefault(href).trimEnd('/')
+
+        if (basePath.isNotEmpty()) {
+            if (rawHrefPath == basePath) return ""
+            if (rawHrefPath.startsWith("$basePath/")) {
+                return rawHrefPath.removePrefix("$basePath/").trimStart('/')
+            }
+            return null
+        }
+        return rawHrefPath.trimStart('/')
     }
 
     private fun buildUrl(relPath: String, trailingSlash: Boolean = false): String {
         val encoded = relPath.split("/")
             .filter { it.isNotEmpty() }
-            .joinToString("/") { URLEncoder.encode(it, Charsets.UTF_8).replace("+", "%20") }
+            .joinToString("/") { URLEncoder.encode(it, Charsets.UTF_8.name()).replace("+", "%20") }
         return buildString {
             append(normalizedBase)
             if (encoded.isNotEmpty()) {
@@ -193,14 +217,15 @@ class WebDavBackend(
         }
     }
 
-    private fun requestBuilder(url: String): HttpRequest.Builder {
-        val b = HttpRequest.newBuilder(URI.create(url))
-            .timeout(Duration.ofSeconds(30))
+    private fun requestBuilder(url: String): Request.Builder {
+        val b = Request.Builder().url(url)
         authHeader?.let { b.header("Authorization", it) }
         return b
     }
 
     companion object {
+        private val XML_MEDIA_TYPE = "application/xml; charset=utf-8".toMediaType()
+        private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
         private const val PROPFIND_BODY =
             """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
 

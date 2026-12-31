@@ -75,9 +75,9 @@ object ObsidianMarkdownParser {
         .includeSourceSpans(IncludeSourceSpans.BLOCKS)
         .build()
 
-    private val taskRegex = Regex("^\\s*[-*]\\s+\\[([ xX])]\\s+(.*)$")
-    private val calloutHeaderRegex = Regex("^\\[!([a-zA-Z]+)]\\s*(.*)$")
-    private val wikilinkRegex = Regex("\\[\\[([^]|#]+)(?:#[^]|]+)?(?:\\|[^]]+)?]]")
+    private val taskRegex = Regex("^\\s*[-*]\\s+\\[([ xX])\\]\\s+(.*)$")
+    private val calloutHeaderRegex = Regex("^\\[!([a-zA-Z]+)\\]\\s*(.*)$")
+    private val wikilinkRegex = Regex("\\[\\[([^\\]|#]+)(?:#[^\\]|]+)?(?:\\|[^\\]]+)?\\]\\]")
     private val tagRegex = Regex("(?<=^|\\s)#([\\p{L}\\p{N}_/-]+)")
     private val blobUriRegex = Regex("renako-blob://([a-fA-F0-9]{64})")
 
@@ -135,7 +135,7 @@ object ObsidianMarkdownParser {
                         val itemLine = item.sourceSpans.firstOrNull()?.lineIndex ?: lineIdx
                         val marker = findTaskMarker(item)
                         val text = rawLines.getOrNull(itemLine)
-                            ?.replaceFirst(Regex("^\\s*[-*+]\\s+(\\[[ xX]]\\s+)?"), "")
+                            ?.replaceFirst(Regex("^\\s*[-*+]\\s+(\\[[ xX]\\]\\s+)?"), "")
                             ?: collectPlainText(item)
                         if (marker != null) {
                             blocks.add(MarkdownBlock.TaskItem(marker.isChecked, text, itemLine))
@@ -273,7 +273,7 @@ object ObsidianMarkdownParser {
         val match = taskRegex.matchEntire(line) ?: return markdown
         val isChecked = match.groupValues[1].equals("x", ignoreCase = true)
         lines[lineIndex] = if (isChecked) {
-            line.replaceFirst(Regex("\\[[xX]]"), "[ ]")
+            line.replaceFirst(Regex("\\[[xX]\\]"), "[ ]")
         } else {
             line.replaceFirst("[ ]", "[x]")
         }
@@ -297,7 +297,7 @@ object ObsidianMarkdownParser {
             .filter { it.isNotEmpty() && !it.startsWith("```") && !it.startsWith("![") }
             .joinToString(" ") {
                 it.replace(Regex("^#{1,6}\\s+"), "")
-                    .replace(Regex("^[-*]\\s+\\[[ xX]]\\s+"), "")
+                    .replace(Regex("^[-*]\\s+\\[[ xX]\\]\\s+"), "")
                     .replace(Regex("^>\\s*"), "")
             }
             .take(maxChars)

@@ -34,7 +34,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
             packageName = "Renako"
-            packageVersion = "1.0.0"
+            packageVersion = "1.0.1"
             description = "Renako - Local-first CRDT Note-taking App"
             vendor = "Renako"
             includeAllModules = true
@@ -42,6 +42,7 @@ compose.desktop {
                 iconFile.set(project.file("src/main/resources/icon.png"))
             }
             windows {
+                iconFile.set(project.file("src/main/resources/icon.ico"))
                 menuGroup = "Renako"
                 upgradeUuid = "a63e52d8-8f34-4a9b-83b5-4d94c19a4f12"
             }

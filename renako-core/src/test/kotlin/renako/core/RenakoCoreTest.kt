@@ -229,11 +229,20 @@ class RenakoCoreTest {
             val webdav = renako.core.sync.WebDavBackend("http://127.0.0.1:$port/dav", "user", "pass")
             assertTrue(webdav.testConnection().isSuccess)
             val repo = AutomergeVaultRepository(File(tempDir, "webdavVault"))
-            repo.createNote(NoteType.FOLIO, "WebDAV Test")
+            val note = repo.createNote(NoteType.FOLIO, "WebDAV Test")
+            repo.updateFolioContent(note.id, "# WebDAV 同步测试\n\n这段正文必须在另一台设备上完整同步出来！")
             val sync = RenakoSyncEngine(repo)
             val report = sync.sync(webdav)
             assertTrue(report.isSuccess, "Sync errors: ${report.errors}")
             assertTrue(report.uploadedDocs >= 2)
+
+            // Device B pulls from the same WebDAV server and MUST see full non-empty note content!
+            val repoB = AutomergeVaultRepository(File(tempDir, "webdavVaultB"))
+            val syncB = RenakoSyncEngine(repoB)
+            val reportB = syncB.sync(webdav)
+            assertTrue(reportB.isSuccess, "SyncB errors: ${reportB.errors}")
+            assertEquals(1, repoB.listNotes().size)
+            assertTrue(repoB.readFolioContent(note.id).contains("这段正文必须在另一台设备上完整同步出来"))
         } finally {
             server.stop(0)
         }

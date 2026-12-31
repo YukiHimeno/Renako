@@ -2,22 +2,23 @@ package renako.core.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import renako.core.cas.ContentAddressedStore
 import java.net.URI
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * S3-compatible object storage backend implementing AWS Signature Version 4 (AWS4-HMAC-SHA256)
- * using JDK HttpClient.
+ * using OkHttp (works identically on JDK 21 Desktop AND Android 8-16).
  * Works with AWS S3, Cloudflare R2, MinIO, Backblaze B2, Aliyun OSS, Tencent COS, etc.
  */
 class S3Backend(
@@ -33,9 +34,11 @@ class S3Backend(
     private val cleanPrefix: String = prefix.trim('/')
     override val displayName: String = "S3($bucket/$cleanPrefix)"
 
-    private val client: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build()
 
     override suspend fun listKeys(prefix: String): List<String> = withContext(Dispatchers.IO) {
@@ -184,25 +187,22 @@ class S3Backend(
             if (sortedQuery.isNotEmpty()) append("?$sortedQuery")
         }
 
-        val reqBuilder = HttpRequest.newBuilder(URI.create(fullUrl))
-            .timeout(Duration.ofSeconds(30))
+        val reqBuilder = Request.Builder()
+            .url(fullUrl)
             .header("x-amz-date", amzDate)
             .header("x-amz-content-sha256", payloadHash)
             .header("Authorization", authorization)
 
-        if (contentType != null) {
-            reqBuilder.header("Content-Type", contentType)
-        }
-
         when (method) {
-            "GET" -> reqBuilder.GET()
-            "HEAD" -> reqBuilder.method("HEAD", HttpRequest.BodyPublishers.noBody())
-            "PUT" -> reqBuilder.PUT(HttpRequest.BodyPublishers.ofByteArray(payload))
-            else -> reqBuilder.method(method, HttpRequest.BodyPublishers.ofByteArray(payload))
+            "GET" -> reqBuilder.get()
+            "HEAD" -> reqBuilder.head()
+            "PUT" -> reqBuilder.put(payload.toRequestBody(contentType?.toMediaType()))
+            else -> reqBuilder.method(method, payload.toRequestBody(contentType?.toMediaType()))
         }
 
-        val resp = client.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofByteArray())
-        return resp.statusCode() to resp.body()
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            return resp.code to (resp.body?.bytes() ?: ByteArray(0))
+        }
     }
 
     private fun getSignatureKey(key: String, dateStamp: String, regionName: String, serviceName: String): ByteArray {

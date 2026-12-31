@@ -15,6 +15,7 @@ dependencies {
     api(libs.commonmark.tables)
     api(libs.commonmark.strikethrough)
     api(libs.commonmark.tasklist)
+    implementation(libs.okhttp)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit.jupiter)

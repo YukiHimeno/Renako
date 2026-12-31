@@ -131,12 +131,12 @@ class LivePreviewVisualTransformation(
 
     companion object {
         private val HEADING_REGEX = Regex("^(#{1,6})(\\s+)(.*)$")
-        private val TASK_REGEX = Regex("^\\s*[-*]\\s+\\[([ xX])]\\s+(.*)$")
+        private val TASK_REGEX = Regex("^\\s*[-*]\\s+\\[([ xX])\\]\\s+(.*)$")
         private val BOLD_REGEX = Regex("(\\*\\*)([^*\\n]+)(\\*\\*)")
         private val ITALIC_REGEX = Regex("(?<!\\*)(\\*)([^*\\n]+)(\\*)(?!\\*)")
         private val STRIKE_REGEX = Regex("(~~)([^~\\n]+)(~~)")
         private val CODE_REGEX = Regex("(`)([^`\\n]+)(`)")
-        private val WIKILINK_REGEX = Regex("(\\[\\[)([^]\\n]+)(]])")
+        private val WIKILINK_REGEX = Regex("(\\[\\[)([^\\]\\n]+)(\\]\\])")
         private val INLINE_MATH_REGEX = Regex("(?<!\\$)(\\$)([^$\\n]+)(\\$)(?!\\$)")
         private val TAG_REGEX = Regex("(?<=^|\\s)(#[\\p{L}\\p{N}_/-]+)")
     }

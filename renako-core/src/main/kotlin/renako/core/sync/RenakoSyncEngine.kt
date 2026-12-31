@@ -88,7 +88,7 @@ class RenakoSyncEngine(
                     runCatching {
                         val bytes = repository.exportNoteDocBytes(noteId) ?: return@async
                         val hash = ContentAddressedStore.sha256Hex(bytes)
-                        val key = "crdt/notes/$noteId/$hash.am"
+                        val key = "crdt/notes/${noteId}__$hash.am"
                         if (key !in appliedKeys) {
                             sem.withPermit { backend.put(key, bytes) }
                             appliedKeys.add(key)
@@ -222,14 +222,15 @@ class RenakoSyncEngine(
             }
 
             // 2. Parallel pull & merge per-note CRDT snapshots
+            // Supports BOTH flat `crdt/notes/<noteId>__<hash>.am` (fast, 1 PROPFIND) and legacy `crdt/notes/<noteId>/<hash>.am`
+            val localNoteIds = repository.listLocalNoteDocIds()
             val remoteByNoteId = mutableMapOf<String, MutableSet<String>>()
             val keysToPull = mutableListOf<Pair<String, String>>()
             for (key in remoteNoteKeys) {
-                val parts = key.split("/")
-                if (parts.size < 4) continue
-                val noteId = parts[2]
+                val noteId = extractNoteIdFromSnapshotKey(key) ?: continue
                 remoteByNoteId.getOrPut(noteId) { mutableSetOf() }.add(key)
-                if (key !in appliedKeys) {
+                // Always pull if key not yet applied OR if local note doc is missing (self-heals empty synced notes!)
+                if (key !in appliedKeys || noteId !in localNoteIds) {
                     keysToPull.add(noteId to key)
                 }
             }
@@ -256,14 +257,14 @@ class RenakoSyncEngine(
                 }
             }
 
-            // Parallel push local notes
+            // Parallel push local notes (flat key `crdt/notes/<noteId>__<hash>.am`)
             val allNoteIds = repository.listLocalNoteDocIds() + remoteByNoteId.keys
             val noteUploadJobs = allNoteIds.map { noteId ->
                 async(Dispatchers.IO) {
                     runCatching {
                         val localBytes = repository.exportNoteDocBytes(noteId) ?: return@async
                         val localHash = ContentAddressedStore.sha256Hex(localBytes)
-                        val localKey = "crdt/notes/$noteId/$localHash.am"
+                        val localKey = "crdt/notes/${noteId}__$localHash.am"
                         if (localKey !in remoteByNoteId[noteId].orEmpty()) {
                             sem.withPermit { backend.put(localKey, localBytes) }
                             uploadedDocs.incrementAndGet()
@@ -346,6 +347,19 @@ class RenakoSyncEngine(
                 errors = errors.toList(),
             )
         }
+    }
+
+    private fun extractNoteIdFromSnapshotKey(key: String): String? {
+        val parts = key.split("/")
+        if (parts.size >= 4 && parts[0] == "crdt" && parts[1] == "notes") {
+            return parts[2]
+        }
+        if (parts.size == 3 && parts[0] == "crdt" && parts[1] == "notes") {
+            val fileName = parts[2].removeSuffix(".am")
+            val sepIdx = fileName.indexOf("__")
+            if (sepIdx > 0) return fileName.substring(0, sepIdx)
+        }
+        return null
     }
 
     private fun loadAppliedKeys(): Set<String> {

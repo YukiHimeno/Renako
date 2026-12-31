@@ -22,6 +22,7 @@ import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.io.File
+import javax.imageio.ImageIO
 import javax.swing.JFrame
 import javax.swing.SwingUtilities
 import javax.swing.WindowConstants
@@ -147,6 +148,9 @@ fun main() {
                 minimumSize = Dimension(360, 520)
                 setSize(1280, 820)
                 layout = BorderLayout()
+                runCatching {
+                    Thread.currentThread().contextClassLoader?.getResourceAsStream("icon.png")?.use { ImageIO.read(it) }
+                }.getOrNull()?.let { iconImage = it }
             }
 
             val chrome = DesktopWindowChrome(
@@ -200,6 +204,9 @@ fun main() {
                 state = windowState,
             ) {
                 window.minimumSize = Dimension(360, 520)
+                runCatching {
+                    Thread.currentThread().contextClassLoader?.getResourceAsStream("icon.png")?.use { ImageIO.read(it) }
+                }.getOrNull()?.let { window.iconImage = it }
                 val chrome = DesktopWindowChrome(
                     onMinimize = { windowState.isMinimized = true },
                     onToggleMaximize = {

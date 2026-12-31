@@ -91,7 +91,7 @@ data class ParsedFunctionGraph(
 )
 
 object FunctionGraphParser {
-    private val boundsRegex = Regex("^bounds\\s*:\\s*\\[([^]]+)]", RegexOption.IGNORE_CASE)
+    private val boundsRegex = Regex("^bounds\\s*:\\s*\\[([^\\]]+)\\]", RegexOption.IGNORE_CASE)
     private val titleRegex = Regex("^title\\s*:\\s*(.+)$", RegexOption.IGNORE_CASE)
     private val xLabelRegex = Regex("^xLabel\\s*:\\s*(.+)$", RegexOption.IGNORE_CASE)
     private val yLabelRegex = Regex("^yLabel\\s*:\\s*(.+)$", RegexOption.IGNORE_CASE)
@@ -203,7 +203,7 @@ object FunctionGraphParser {
             }
             "slider" -> {
                 // def: [[x1, y1], [x2, y2], [min, init, max]]
-                val groups = Regex("\\[([^\\[\\]]+)]").findAll(defBody).map { m ->
+                val groups = Regex("\\[([^\\[\\]]+)\\]").findAll(defBody).map { m ->
                     m.groupValues[1].split(",").mapNotNull { it.trim().toDoubleOrNull() }
                 }.toList()
                 val triple = groups.lastOrNull { it.size >= 3 } ?: listOf(-5.0, 1.0, 5.0)
@@ -224,7 +224,7 @@ object FunctionGraphParser {
                 GraphElement.PointDef(id = id, x = nums[0], y = nums[1], label = name.orEmpty(), colorHex = color)
             }
             "line", "segment" -> {
-                val pts = Regex("\\[([^\\[\\]]+)]").findAll(defBody).map { m ->
+                val pts = Regex("\\[([^\\[\\]]+)\\]").findAll(defBody).map { m ->
                     m.groupValues[1].split(",").mapNotNull { it.trim().toDoubleOrNull() }
                 }.filter { it.size >= 2 }.toList()
                 if (pts.size < 2) return null
@@ -239,7 +239,7 @@ object FunctionGraphParser {
                 )
             }
             "circle" -> {
-                val center = Regex("\\[([^\\[\\]]+)]").find(defBody)?.groupValues?.get(1)
+                val center = Regex("\\[([^\\[\\]]+)\\]").find(defBody)?.groupValues?.get(1)
                     ?.split(",")?.mapNotNull { it.trim().toDoubleOrNull() }
                 val afterCenter = defBody.substringAfter("]", "").replace(",", " ").trim().toDoubleOrNull()
                 if (center == null || center.size < 2 || afterCenter == null) return null

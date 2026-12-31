@@ -118,9 +118,9 @@ private fun splitIntoLiveSegments(markdown: String): List<DocSegment> {
     }
 
     val singleLineLatex = Regex("^\\$\\$(.+)\\$\\$$")
-    val imgRegex = Regex("^!\\[([^]]*)]\\(([^)]+)\\)$")
-    val calloutRegex = Regex("^>\\s*\\[!([a-zA-Z]+)]\\s*(.*)$")
-    val taskRegex = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s*(.*)$")
+    val imgRegex = Regex("^!\\[([^\\]]*)\\]\\(([^)]+)\\)$")
+    val calloutRegex = Regex("^>\\s*\\[!([a-zA-Z]+)\\]\\s*(.*)$")
+    val taskRegex = Regex("^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s*(.*)$")
 
     var i = 0
     while (i < lines.size) {
@@ -1048,7 +1048,7 @@ private fun renderInline(
     codeBg: Color,
     onWikilinkClick: (String) -> Unit,
 ) = buildAnnotatedString {
-    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|`[^`]+`|\\[\\[[^]]+]]|\\$[^$\\n]+\\$|\\*[^*]+\\*)")
+    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|`[^`]+`|\\[\\[[^\\]]+\\]\\]|\\$[^$\\n]+\\$|\\*[^*]+\\*)")
     var lastIdx = 0
     for (m in tokenRegex.findAll(raw)) {
         if (m.range.first > lastIdx) append(raw.substring(lastIdx, m.range.first))
