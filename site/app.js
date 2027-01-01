@@ -100,23 +100,7 @@
         });
     }
 
-    /* 4. Compose Multiplatform Web Demo Launcher (Run First, Only Fallback on Real Error) */
-    var launchDemoBtn = document.getElementById("launch-inline-demo");
-    var demoPlaceholder = document.getElementById("demo-placeholder");
-    var demoViewport = document.getElementById("demo-viewport");
-
-    if (launchDemoBtn && demoPlaceholder && demoViewport) {
-        launchDemoBtn.addEventListener("click", function () {
-            var iframe = document.createElement("iframe");
-            iframe.src = "demo/";
-            iframe.title = "Renako Compose Web Demo";
-            iframe.className = "demo-iframe";
-            demoPlaceholder.style.display = "none";
-            demoViewport.appendChild(iframe);
-        });
-    }
-
-    /* 6. GitHub Releases Auto-Fetch with v27.1.1.3 Fallback */
+    /* 4. GitHub Releases Auto-Fetch with v27.1.2.1 Fallback */
     function applyReleaseData(tagName, releaseUrl, assets) {
         var tagEl = document.getElementById("release-version-tag");
         if (tagEl) tagEl.textContent = tagName;

@@ -25,7 +25,6 @@
                         <a href="#grid">算表</a>
                         <a href="#architecture">架构</a>
                         <a href="#mcp">MCP</a>
-                        <a href="#demo">在线体验</a>
                         <a href="#download">下载</a>
                     </nav>
 
@@ -71,11 +70,11 @@
                             </svg>
                             <span id="hero-download-text">立即下载 Renako</span>
                         </a>
-                        <a class="btn btn-lg" href="#demo">
+                        <a class="btn btn-lg" href="#folio">
                             <svg class="icon" viewBox="0 0 24 24">
-                                <polygon points="6 3 20 12 6 21 6 3"></polygon>
+                                <polyline points="6 9 12 15 18 9"></polyline>
                             </svg>
-                            <span>在线体验 Web Demo</span>
+                            <span>探索核心功能</span>
                         </a>
                     </div>
                     <div class="os-detect-pill">
@@ -484,52 +483,12 @@
             </div>
         </section>
 
-        <!-- LAYER 7: COMPOSE WEB DEMO -->
-        <section id="demo" class="story-layer">
-            <div class="container reveal">
-                <div class="layer-eyebrow">07 / 在线体验 COMPOSE WEB DEMO</div>
-                <h2 class="layer-title">无需安装，在浏览器中直接运行 Renako</h2>
-                <p class="layer-desc">
-                    基于 Kotlin/Wasm 与 Compose Multiplatform 编译驱动。立即在下方窗口或全屏模式体验笺纸编辑、实时 Mermaid 渲染、绘板手绘与算表公式计算。
-                </p>
-
-                <div class="demo-frame-shell">
-                    <div class="visual-toolbar">
-                        <span>Renako Compose Multiplatform (WasmGC) 交互式沙盒</span>
-                        <div class="visual-toolbar-pills">
-                            <a class="btn" style="height:28px;font-size:12px;padding:0 10px;" href="demo/" target="_blank" rel="noopener noreferrer">
-                                <svg class="icon" style="width:13px;height:13px;" viewBox="0 0 24 24"><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>
-                                <span>全屏打开 /demo/</span>
-                            </a>
-                        </div>
-                    </div>
-
-                    <div id="demo-viewport" class="demo-viewport">
-                        <div id="demo-placeholder" class="demo-placeholder">
-                            <img src="assets/icon.png" alt="Renako" style="width:54px;height:54px;border-radius:14px;" />
-                            <h3>启动 Compose Web 在线工作区</h3>
-                            <p id="demo-wasm-hint">
-                                点击下方按钮在当前页面加载 WasmGC 交互沙盒，或直接新窗口全屏打开。所有示例修改仅保存在本地浏览器内存。
-                            </p>
-                            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
-                                <button id="launch-inline-demo" class="btn btn-primary btn-lg" type="button">
-                                    <svg class="icon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>
-                                    <span>在此启动在线体验</span>
-                                </button>
-                                <a class="btn btn-lg" href="demo/" target="_blank" rel="noopener noreferrer">全屏体验 /demo/</a>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- LAYER 8: ALL-PLATFORM DOWNLOAD CENTER -->
-        <section id="download" class="story-layer story-layer--alt">
+        <!-- LAYER 7: ALL-PLATFORM DOWNLOAD CENTER -->
+        <section id="download" class="story-layer">
             <div class="container reveal">
                 <div class="download-header">
                     <div>
-                        <div class="layer-eyebrow">08 / 全平台下载 DOWNLOAD</div>
+                        <div class="layer-eyebrow">07 / 全平台下载 DOWNLOAD</div>
                         <h2 class="layer-title">原生性能，覆盖桌面与移动终端</h2>
                         <p class="layer-desc">
                             自动同步 GitHub Releases 最新构建，并内置稳定版本兜底链接，确保随时高速直达。
@@ -625,7 +584,7 @@
                 <span>Renako | 本地优先全平台笔记软件</span>
             </div>
             <div class="footer-links">
-                <a href="demo/">Web Demo</a>
+                <a href="#mcp">MCP 服务</a>
                 <a href="#download">全平台下载</a>
                 <a href="https://github.com/YukiHimeno/Renako" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
                 <a href="https://github.com/YukiHimeno/Renako/releases" target="_blank" rel="noopener noreferrer">历史版本</a>
