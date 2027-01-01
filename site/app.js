@@ -108,7 +108,7 @@
     if (launchDemoBtn && demoPlaceholder && demoViewport) {
         launchDemoBtn.addEventListener("click", function () {
             var iframe = document.createElement("iframe");
-            iframe.src = "demo/index.html";
+            iframe.src = "demo/";
             iframe.title = "Renako Compose Web Demo";
             iframe.className = "demo-iframe";
             demoPlaceholder.style.display = "none";

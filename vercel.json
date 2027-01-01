@@ -1,7 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "outputDirectory": "site",
-  "cleanUrls": true,
+  "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/demo/index.html",
+      "destination": "/demo/",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/demo/(.*)\\.wasm",

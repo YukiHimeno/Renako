@@ -3,8 +3,9 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/demo/" />
     <title>Renako Web Demo | Compose Multiplatform 在线体验</title>
-    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="icon" type="image/png" href="/assets/icon.png" />
     <style>
         :root {
             --bg: #fcf8fe;
@@ -124,13 +125,13 @@
 <body>
     <div id="loading-overlay">
         <div class="loader-card">
-            <img class="loader-logo" src="../assets/icon.png" alt="Renako" onerror="this.style.display='none'" />
+            <img class="loader-logo" src="/assets/icon.png" alt="Renako" onerror="this.style.display='none'" />
             <div id="loader-spinner" class="spinner"></div>
             <div id="loader-title" class="loader-title">正在启动 Renako Web Demo</div>
             <div id="loader-desc" class="loader-desc">首次加载 Compose Multiplatform (WasmGC) 引擎约需数秒，请稍候。</div>
             <div id="fallback-actions" class="fallback-actions">
-                <a class="btn btn-primary" href="../index.html#download">下载桌面 / 移动客户端</a>
-                <a class="btn" href="../index.html">返回产品官网</a>
+                <a class="btn btn-primary" href="/#download">下载桌面 / 移动客户端</a>
+                <a class="btn" href="/">返回产品官网</a>
             </div>
         </div>
     </div>
