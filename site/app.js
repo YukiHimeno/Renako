@@ -80,39 +80,7 @@
         detectedCard.classList.add("is-detected");
     }
 
-    /* 3. Hero Workspace Interactive Tabs */
-    function activateWorkspaceTab(tabName) {
-        var tabs = document.querySelectorAll("[data-ws-tab]");
-        var panels = document.querySelectorAll("[data-ws-panel]");
-        var notes = document.querySelectorAll("[data-ws-note]");
-        tabs.forEach(function (el) {
-            el.classList.toggle("active", el.getAttribute("data-ws-tab") === tabName);
-        });
-        panels.forEach(function (el) {
-            el.classList.toggle("active", el.getAttribute("data-ws-panel") === tabName);
-        });
-        notes.forEach(function (el) {
-            el.classList.toggle("active", el.getAttribute("data-ws-note") === tabName);
-        });
-        var modeStatus = document.getElementById("ws-mode-status");
-        if (modeStatus) {
-            var map = { folio: "笺纸 Folio", canvas: "绘板 Canvas", grid: "算表 Grid" };
-            modeStatus.textContent = "模式: " + (map[tabName] || "笺纸 Folio") + " | Automerge CRDT 就绪";
-        }
-    }
-
-    document.querySelectorAll("[data-ws-tab]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-            activateWorkspaceTab(btn.getAttribute("data-ws-tab"));
-        });
-    });
-    document.querySelectorAll("[data-ws-note]").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-            activateWorkspaceTab(btn.getAttribute("data-ws-note"));
-        });
-    });
-
-    /* 4. Scroll-Driven Reveal Observer */
+    /* 3. Scroll-Driven Reveal Observer */
     if ("IntersectionObserver" in window) {
         var revealObserver = new IntersectionObserver(function (entries) {
             entries.forEach(function (entry) {
@@ -132,28 +100,12 @@
         });
     }
 
-    /* 5. Compose Multiplatform Web Demo Launcher with WasmGC Check */
-    function supportsWasmGC() {
-        try {
-            if (typeof WebAssembly !== "object" || typeof WebAssembly.validate !== "function") return false;
-            var probe = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x00, 0x01, 0x7f]);
-            return WebAssembly.validate(probe);
-        } catch (e) {
-            return false;
-        }
-    }
-
+    /* 4. Compose Multiplatform Web Demo Launcher (Run First, Only Fallback on Real Error) */
     var launchDemoBtn = document.getElementById("launch-inline-demo");
     var demoPlaceholder = document.getElementById("demo-placeholder");
     var demoViewport = document.getElementById("demo-viewport");
 
     if (launchDemoBtn && demoPlaceholder && demoViewport) {
-        if (!supportsWasmGC()) {
-            var hint = document.getElementById("demo-wasm-hint");
-            if (hint) {
-                hint.textContent = "当前浏览器暂不支持 WebAssembly GC，请升级至 Chrome 119+ / Edge 119+ / Firefox 120+ / Safari 18.2+，或直接下载原生客户端。";
-            }
-        }
         launchDemoBtn.addEventListener("click", function () {
             var iframe = document.createElement("iframe");
             iframe.src = "demo/index.html";

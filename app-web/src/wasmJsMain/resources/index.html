@@ -137,20 +137,10 @@
     <div id="compose-root"></div>
     <script>
         (function () {
-            function supportsWasmGC() {
-                try {
-                    if (typeof WebAssembly !== "object" || typeof WebAssembly.validate !== "function") {
-                        return false;
-                    }
-                    // Minimal WasmGC struct type validation probe
-                    var bytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x00, 0x01, 0x7f]);
-                    return WebAssembly.validate(bytes);
-                } catch (e) {
-                    return false;
-                }
-            }
+            var mounted = false;
 
             function showFallback(title, desc) {
+                if (mounted) return;
                 var spinner = document.getElementById("loader-spinner");
                 var titleEl = document.getElementById("loader-title");
                 var descEl = document.getElementById("loader-desc");
@@ -162,6 +152,7 @@
             }
 
             window.__renakoHideLoader = function () {
+                mounted = true;
                 var el = document.getElementById("loading-overlay");
                 if (el) {
                     el.classList.add("hidden");
@@ -171,14 +162,33 @@
                 }
             };
 
-            if (!supportsWasmGC()) {
-                showFallback(
-                    "当前浏览器暂不支持 WebAssembly GC",
-                    "Renako 在线体验基于 Kotlin/Wasm 与 Compose Multiplatform 构建，请使用 Chrome 119+ / Edge 119+ / Firefox 120+ / Safari 18.2+，或直接下载原生客户端。"
-                );
-                return;
+            function handleRuntimeFailure(errText) {
+                if (mounted) return;
+                var msg = String(errText || "");
+                if (/wasm|WebAssembly|CompileError|LinkError|gc|struct/i.test(msg)) {
+                    showFallback(
+                        "当前浏览器运行 WebAssembly GC 失败",
+                        "请升级至最新版 Chromium / Firefox / Safari 浏览器，或直接下载 Renako 原生客户端。"
+                    );
+                } else {
+                    showFallback(
+                        "Web Demo 启动遇到错误",
+                        msg ? ("错误详情：" + msg.slice(0, 180)) : "请刷新页面重试，或直接下载 Renako 原生客户端。"
+                    );
+                }
             }
 
+            window.addEventListener("error", function (ev) {
+                if (!mounted) handleRuntimeFailure(ev && (ev.message || (ev.error && ev.error.message)));
+            });
+            window.addEventListener("unhandledrejection", function (ev) {
+                if (!mounted) {
+                    var reason = ev && ev.reason;
+                    handleRuntimeFailure(reason && (reason.message || String(reason)));
+                }
+            });
+
+            // Always try running renako-web.js first; only warn if runtime actually fails!
             var script = document.createElement("script");
             script.src = "renako-web.js";
             script.onerror = function () {
