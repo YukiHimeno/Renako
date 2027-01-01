@@ -15,8 +15,8 @@ android {
         applicationId = "io.renako.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27010103
-        versionName = "27.1.1.3"
+        versionCode = 27010201
+        versionName = "27.1.2.1"
     }
 
     val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")

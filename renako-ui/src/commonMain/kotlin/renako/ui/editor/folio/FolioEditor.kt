@@ -625,6 +625,9 @@ fun FolioEditor(
     isCompactMobile: Boolean = false,
     contentFontFamily: FontFamily = FontFamily.Default,
     jumpToLineRequest: Pair<Int, Long>? = null,
+    externalSelection: TextRange? = null,
+    externalSelectionToken: Long = 0L,
+    onGlobalSelectionChange: (TextRange) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = MochiTheme.colorScheme
@@ -647,6 +650,17 @@ fun FolioEditor(
     var globalSelection by remember(noteId) { mutableStateOf(TextRange(markdown.length)) }
     val globalCursorOffset = globalSelection.end
     var selectionSyncToken by remember(noteId) { mutableStateOf(0L) }
+
+    LaunchedEffect(noteId, externalSelectionToken) {
+        if (externalSelectionToken > 0L && externalSelection != null) {
+            val safeSel = TextRange(
+                externalSelection.start.coerceIn(0, markdown.length),
+                externalSelection.end.coerceIn(0, markdown.length),
+            )
+            globalSelection = safeSel
+            selectionSyncToken++
+        }
+    }
     var cursorAnchorInRoot by remember(noteId) { mutableStateOf<Offset?>(null) }
     var editorOriginInRoot by remember(noteId) { mutableStateOf(Offset.Zero) }
     var showFindReplace by remember(noteId) { mutableStateOf(false) }
@@ -681,6 +695,7 @@ fun FolioEditor(
         }
         val safeSel = TextRange(nextSel.start.coerceIn(0, updated.length), nextSel.end.coerceIn(0, updated.length))
         globalSelection = safeSel
+        onGlobalSelectionChange(safeSel)
         selectionSyncToken++
         sourceTfv = TextFieldValue(updated, safeSel)
         onMarkdownChange(updated)
@@ -1293,7 +1308,10 @@ fun FolioEditor(
                         jumpToLineRequest = jumpToLineRequest,
                         globalSelection = globalSelection,
                         selectionSyncToken = selectionSyncToken,
-                        onSelectionGlobalChange = { globalSelection = it },
+                        onSelectionGlobalChange = {
+                            globalSelection = it
+                            onGlobalSelectionChange(it)
+                        },
                         onCursorAnchorChange = { cursorAnchorInRoot = it },
                         onBeforeTypingEdit = { pushUndoSnapshot(markdown, globalSelection, force = false) },
                         onMarkdownChange = onMarkdownChange,
@@ -1334,6 +1352,7 @@ fun FolioEditor(
                             if (changed) pushUndoSnapshot(sourceTfv.text, sourceTfv.selection, force = false)
                             sourceTfv = next
                             globalSelection = next.selection
+                            onGlobalSelectionChange(next.selection)
                             if (changed) onMarkdownChange(next.text)
                         },
                         onCursorAnchorChange = { cursorAnchorInRoot = it },

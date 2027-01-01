@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Renako | 本地优先全栈知识工作空间</title>
+    <meta name="description" content="Renako 是一款集笺纸 Folio / 绘板 Canvas / 算表 Grid 于一体的本地优先知识工作空间，支持 Automerge CRDT、SHA-256 内容寻址、S3 / WebDAV 端到端加密同步与内置 MCP 服务。" />
+    <link rel="icon" type="image/png" href="assets/icon.png" />
+    <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+    <!-- Sticky Mochi Navigation Header -->
+    <header class="site-header">
+        <div class="container header-inner">
+            <a class="brand" href="#top">
+                <img class="brand-icon" src="assets/icon.png" alt="Renako Logo" />
+                <span>Renako</span>
+            </a>
+
+            <nav class="nav-links" aria-label="主导航">
+                <a href="#folio">笺纸 Folio</a>
+                <a href="#canvas">绘板 Canvas</a>
+                <a href="#grid">算表 Grid</a>
+                <a href="#architecture">架构生态</a>
+                <a href="#demo">在线体验</a>
+                <a href="#download">全平台下载</a>
+            </nav>
+
+            <div class="header-actions">
+                <button id="theme-toggle" class="btn btn-icon" type="button" aria-label="切换浅色或深色主题" title="切换浅色 / 深色主题">
+                    <svg id="icon-sun" class="icon" viewBox="0 0 24 24" style="display:none">
+                        <circle cx="12" cy="12" r="4"></circle>
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+                    </svg>
+                    <svg id="icon-moon" class="icon" viewBox="0 0 24 24">
+                        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+                    </svg>
+                </button>
+                <a class="btn" href="https://github.com/YukiHimeno/Renako" target="_blank" rel="noopener noreferrer">
+                    <svg class="icon" viewBox="0 0 24 24">
+                        <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"></path>
+                        <path d="M9 18c-4.51 2-5-2-7-2"></path>
+                    </svg>
+                    <span>GitHub</span>
+                </a>
+                <a class="btn btn-primary" href="#download">立即下载</a>
+            </div>
+        </div>
+    </header>
+
+    <main id="top">
+        <!-- LAYER 1: HERO -->
+        <section class="story-layer hero-layer">
+            <div class="container">
+                <div class="hero-top">
+                    <div class="hero-logo-wrap">
+                        <img src="assets/icon.png" alt="Renako 莫奈蓝圆顶弯把伞图标" />
+                    </div>
+                    <h1 class="hero-title">
+                        把 <span>笺纸 / 绘板 / 算表</span><br />
+                        装进同一座本地知识库
+                    </h1>
+                    <p class="hero-subtitle">
+                        Renako 是基于 Compose Multiplatform 与 Mochi Design 构建的本地优先知识工作空间。融合流式文档、压感白板与公式算表，依托 Automerge CRDT 与 SHA-256 内容寻址实现无冲突端到端同步。
+                    </p>
+                    <div class="hero-cta-row">
+                        <a class="btn btn-primary btn-lg" href="#download">
+                            <svg class="icon" viewBox="0 0 24 24">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="7 10 12 15 17 10"></polyline>
+                                <line x1="12" y1="15" x2="12" y2="3"></line>
+                            </svg>
+                            <span id="hero-download-text">立即下载 Renako</span>
+                        </a>
+                        <a class="btn btn-lg" href="#demo">
+                            <svg class="icon" viewBox="0 0 24 24">
+                                <polygon points="6 3 20 12 6 21 6 3"></polygon>
+                            </svg>
+                            <span>在线体验 Web Demo</span>
+                        </a>
+                    </div>
+                    <div class="os-detect-pill">
+                        <span class="os-dot" aria-hidden="true"></span>
+                        <span id="detected-os-label">支持 Linux / Windows / Android 全平台原生运行</span>
+                    </div>
+                </div>
+
+                <!-- Realistic Interactive Renako Workspace Preview (1:1 Desktop Chrome) -->
+                <div class="workspace-window reveal is-visible">
+                    <div class="ws-titlebar">
+                        <div style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--text);">
+                            <img src="assets/icon.png" alt="" style="width:16px;height:16px;border-radius:4px;" />
+                            <span>Renako</span>
+                        </div>
+                        <div class="ws-tabs" role="tablist" aria-label="工作区模式预览">
+                            <button class="ws-tab active" type="button" data-ws-tab="folio" role="tab">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                                <span>Renako 架构笔记</span>
+                            </button>
+                            <button class="ws-tab" type="button" data-ws-tab="canvas" role="tab">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="m12 19 7-7 3 3-7 7-3-3z"></path><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path></svg>
+                                <span>产品原型草图</span>
+                            </button>
+                            <button class="ws-tab" type="button" data-ws-tab="grid" role="tab">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18M3 15h18M9 3v18"></path></svg>
+                                <span>研发迭代统计</span>
+                            </button>
+                        </div>
+                        <div style="display:inline-flex;align-items:center;gap:10px;color:var(--text-muted);font-size:12px;" aria-hidden="true">
+                            <span>─</span><span>□</span><span>×</span>
+                        </div>
+                    </div>
+
+                    <div class="ws-body">
+                        <div class="ws-ribbon" aria-hidden="true">
+                            <div class="ws-ribbon-item active">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg>
+                            </div>
+                            <div class="ws-ribbon-item">
+                                <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                            </div>
+                            <div class="ws-ribbon-item" style="margin-top:auto">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path></svg>
+                            </div>
+                        </div>
+
+                        <div class="ws-explorer">
+                            <div class="ws-explorer-head">知识库目录 / 3 篇示例</div>
+                            <button class="ws-note-item active" type="button" data-ws-note="folio">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path></svg>
+                                <span>Renako 架构笔记</span>
+                            </button>
+                            <button class="ws-note-item" type="button" data-ws-note="canvas">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="m12 19 7-7 3 3-7 7-3-3z"></path></svg>
+                                <span>产品原型草图</span>
+                            </button>
+                            <button class="ws-note-item" type="button" data-ws-note="grid">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18M9 3v18"></path></svg>
+                                <span>研发迭代统计</span>
+                            </button>
+                        </div>
+
+                        <div class="ws-editor-pane">
+                            <div class="ws-panel active" data-ws-panel="folio">
+                                <h3 style="font-size:20px;margin-bottom:8px;">Renako 本地优先架构设计</h3>
+                                <p style="font-size:13.5px;color:var(--text-secondary);margin-bottom:12px;">
+                                    统一流式编辑与阅读渲染，支持 <strong>/斜杠命令</strong>、行内 LaTeX 公式、双向链接 <span style="color:var(--accent);font-weight:600;">[[产品原型草图]]</span> 与原生 Mermaid 流程图。
+                                </p>
+                                <div class="formula-box">
+                                    H(blob) = SHA-256(content) &nbsp;&nbsp;|&nbsp;&nbsp; Sync(A, B) = CRDT_Merge(OpA, OpB)
+                                </div>
+                                <div class="folio-slash-menu">
+                                    <div class="folio-slash-item"><span class="pill pill-accent">/math</span><span>插入 LaTeX 公式块</span></div>
+                                    <div class="folio-slash-item"><span class="pill pill-accent">/mermaid</span><span>插入原生流程图</span></div>
+                                    <div class="folio-slash-item"><span class="pill pill-accent">/graph</span><span>函数绘图曲线</span></div>
+                                    <div class="folio-slash-item"><span class="pill pill-accent">/pdf</span><span>导出矢量排版 PDF</span></div>
+                                </div>
+                            </div>
+
+                            <div class="ws-panel" data-ws-panel="canvas">
+                                <svg viewBox="0 0 640 240" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--border);background:var(--bg);">
+                                    <defs>
+                                        <pattern id="heroDots" width="22" height="22" patternUnits="userSpaceOnUse">
+                                            <circle cx="2" cy="2" r="1.2" fill="var(--border-strong)"></circle>
+                                        </pattern>
+                                    </defs>
+                                    <rect width="640" height="240" fill="url(#heroDots)"></rect>
+                                    <rect x="44" y="48" width="160" height="72" rx="12" fill="var(--surface-lowest)" stroke="var(--monet-primary)" stroke-width="2"></rect>
+                                    <text x="124" y="88" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="600">压感手绘草图</text>
+                                    <ellipse cx="350" cy="84" rx="74" ry="38" fill="var(--surface-lowest)" stroke="var(--accent)" stroke-width="2"></ellipse>
+                                    <text x="350" y="88" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="600">图形自动规整</text>
+                                    <path d="M 208 84 Q 242 74 272 84" fill="none" stroke="var(--monet-primary)" stroke-width="2.2"></path>
+                                    <path d="M 92 178 C 165 138, 245 212, 330 168 C 410 128, 485 198, 568 156" fill="none" stroke="#10b981" stroke-width="3.2" stroke-linecap="round"></path>
+                                    <text x="530" y="88" text-anchor="middle" fill="var(--text-secondary)" font-size="12">Excalidraw 兼容</text>
+                                </svg>
+                            </div>
+
+                            <div class="ws-panel" data-ws-panel="grid">
+                                <table class="mock-grid-table">
+                                    <thead>
+                                        <tr><th>#</th><th>A 模块</th><th>B 计划人天</th><th>C 实际完成</th><th>D 达成率公式</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr><td>1</td><td>笺纸 Folio</td><td>24</td><td>24</td><td class="cell-formula">=C1/B1*100 → 100%</td></tr>
+                                        <tr><td>2</td><td>绘板 Canvas</td><td>20</td><td>19</td><td class="cell-formula">=C2/B2*100 → 95%</td></tr>
+                                        <tr><td>3</td><td>算表 Grid</td><td>18</td><td>18</td><td class="cell-formula">=C3/B3*100 → 100%</td></tr>
+                                        <tr><td>4</td><td><strong>合计 / 均值</strong></td><td class="cell-formula">=SUM(B1:B3)</td><td class="cell-formula">=SUM(C1:C3)</td><td class="cell-formula cell-highlight">=AVERAGE(D1:D3)</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="ws-statusbar">
+                        <span id="ws-mode-status">模式: 笺纸 Folio | Automerge CRDT 就绪</span>
+                        <span>笔记 3 | CAS 12 | E2EE 已启用</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 2: FOLIO -->
+        <section id="folio" class="story-layer story-layer--alt">
+            <div class="container split-grid reveal">
+                <div>
+                    <div class="layer-eyebrow">02 / 笺纸 FOLIO</div>
+                    <h2 class="layer-title">所见即所得的流式文档引擎</h2>
+                    <p class="layer-desc">
+                        打破传统 Markdown 编辑区与预览区的割裂。在笺纸中，排版、公式、图表与双向链接全部在当前视线内实时呈现。
+                    </p>
+                    <ul class="feature-list">
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+                            </div>
+                            <div>
+                                <strong>流式编辑与阅读模式完全统一</strong>
+                                <p>输入即排版，配合 `/` 斜杠命令菜单快速插入标题、代码块、待办列表与引用块。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M4 19h16"></path><path d="M4 15l4-6 4 4 4-8 4 6"></path></svg>
+                            </div>
+                            <div>
+                                <strong>LaTeX 公式 / Mermaid 图表 / 函数绘图</strong>
+                                <p>原生支持行内与块级 LaTeX 数学渲染、内置 Mermaid 流程图与 Obsidian-Graphs 函数曲线绘图。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+                            </div>
+                            <div>
+                                <strong>双向链接与精美 PDF 导出</strong>
+                                <p>通过 `[[笔记名]]` 编织知识图谱，一键导出含数学公式与矢量图表的出版级 PDF。</p>
+                            </div>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="split-visual">
+                    <div class="visual-card">
+                        <div class="visual-toolbar">
+                            <span>笺纸编辑器 / 物理与算法笔记</span>
+                            <div class="visual-toolbar-pills">
+                                <span class="pill">/ 命令</span>
+                                <span class="pill">LaTeX</span>
+                                <span class="pill pill-accent">导出 PDF</span>
+                            </div>
+                        </div>
+                        <div class="visual-body">
+                            <h3 style="font-size:18px;margin-bottom:8px;">傅里叶变换与函数图像</h3>
+                            <p style="font-size:13px;color:var(--text-secondary);">
+                                关联文档：<span style="color:var(--accent);font-weight:600;">[[信号处理白板]]</span> / <span style="color:var(--accent);font-weight:600;">[[实验采样算表]]</span>
+                            </p>
+                            <div class="formula-box">
+                                F(&omega;) = &int;<sub>-&infin;</sub><sup>+&infin;</sup> f(t) e<sup>-i&omega;t</sup> dt
+                            </div>
+                            <svg viewBox="0 0 480 130" style="width:100%;height:auto;margin-top:14px;border-radius:8px;border:1px solid var(--border);background:var(--bg);">
+                                <line x1="24" y1="65" x2="456" y2="65" stroke="var(--border-strong)" stroke-width="1"></line>
+                                <line x1="240" y1="14" x2="240" y2="116" stroke="var(--border-strong)" stroke-width="1"></line>
+                                <path d="M 30 65 Q 65 20 100 65 T 170 65 T 240 65 T 310 65 T 380 65 T 450 65" fill="none" stroke="var(--monet-primary)" stroke-width="2.2"></path>
+                                <path d="M 30 65 Q 80 108 135 65 T 240 65 T 345 65 T 450 65" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="5 4"></path>
+                                <text x="36" y="28" fill="var(--text-muted)" font-size="11">Obsidian-Graphs: y = sin(x) | y = 0.7 cos(0.6x)</text>
+                            </svg>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 3: CANVAS -->
+        <section id="canvas" class="story-layer">
+            <div class="container split-grid split-grid--reverse reveal">
+                <div>
+                    <div class="layer-eyebrow">03 / 绘板 CANVAS</div>
+                    <h2 class="layer-title">如纸般顺滑的无限矢量白板</h2>
+                    <p class="layer-desc">
+                        从灵感涂鸦、架构推演到 PDF 文献批注，绘板将压感笔迹、几何规整与 Excalidraw 生态无缝整合。
+                    </p>
+                    <ul class="feature-list">
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="m12 19 7-7 3 3-7 7-3-3z"></path><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path></svg>
+                            </div>
+                            <div>
+                                <strong>压感笔触与 Catmull-Rom 曲线拟合</strong>
+                                <p>自动平滑手绘采样点，细腻还原手写笔轻重缓急与自然笔锋。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"></path><path d="M22 21H7"></path></svg>
+                            </div>
+                            <div>
+                                <strong>对象 / 像素双橡皮擦与图形规整</strong>
+                                <p>支持整笔擦除与精细局部擦除，随手画出的圆、矩形与箭头自动规整对齐。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg>
+                            </div>
+                            <div>
+                                <strong>PDF 批注 / 图片底层置放 / Excalidraw 兼容</strong>
+                                <p>将参考图与 PDF 页面锁定于底层自由标注，并支持标准 Excalidraw 文件互通。</p>
+                            </div>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="split-visual">
+                    <div class="visual-card">
+                        <div class="visual-toolbar">
+                            <span>绘板工具栏 / 无限画布</span>
+                            <div class="visual-toolbar-pills">
+                                <span class="pill pill-accent">压感笔</span>
+                                <span class="pill">图形规整</span>
+                                <span class="pill">双橡皮擦</span>
+                                <span class="pill">Excalidraw</span>
+                            </div>
+                        </div>
+                        <div class="visual-body" style="padding:14px;">
+                            <svg viewBox="0 0 520 280" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--border);background:var(--bg);">
+                                <defs>
+                                    <pattern id="canvasGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+                                        <circle cx="2" cy="2" r="1.2" fill="var(--border-strong)"></circle>
+                                    </pattern>
+                                </defs>
+                                <rect width="520" height="280" fill="url(#canvasGrid)"></rect>
+                                <!-- Underlying PDF page card -->
+                                <rect x="26" y="24" width="180" height="230" rx="8" fill="var(--surface-lowest)" stroke="var(--border-strong)" stroke-width="1.4"></rect>
+                                <text x="42" y="48" fill="var(--text-muted)" font-size="11" font-weight="600">PDF 底层页面 #04</text>
+                                <rect x="42" y="62" width="146" height="8" rx="4" fill="var(--surface-high)"></rect>
+                                <rect x="42" y="78" width="126" height="8" rx="4" fill="var(--surface-high)"></rect>
+                                <rect x="42" y="100" width="146" height="20" rx="4" fill="color-mix(in srgb, #f59e0b 26%, transparent)"></rect>
+                                <rect x="42" y="106" width="134" height="8" rx="4" fill="var(--surface-high)"></rect>
+                                <path d="M 38 148 Q 88 134 130 156 T 192 146" fill="none" stroke="#ef4444" stroke-width="2.6" stroke-linecap="round"></path>
+                                <!-- Regularized shapes & Catmull-Rom curve -->
+                                <rect x="248" y="40" width="110" height="58" rx="12" fill="var(--surface-lowest)" stroke="var(--monet-primary)" stroke-width="2"></rect>
+                                <text x="303" y="73" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="600">手绘矩形规整</text>
+                                <polygon points="434,36 488,69 434,102 380,69" fill="var(--surface-lowest)" stroke="var(--accent)" stroke-width="2"></polygon>
+                                <text x="434" y="73" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="600">菱形判定</text>
+                                <line x1="358" y1="69" x2="378" y2="69" stroke="var(--monet-primary)" stroke-width="2"></line>
+                                <path d="M 248 206 C 288 152, 344 242, 398 178 C 430 144, 462 194, 488 164" fill="none" stroke="var(--monet-primary)" stroke-width="3.6" stroke-linecap="round"></path>
+                                <text x="248" y="242" fill="var(--text-muted)" font-size="11.5">Catmull-Rom 压感笔迹拟合</text>
+                            </svg>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 4: GRID -->
+        <section id="grid" class="story-layer story-layer--alt">
+            <div class="container split-grid reveal">
+                <div>
+                    <div class="layer-eyebrow">04 / 算表 GRID</div>
+                    <h2 class="layer-title">内嵌于知识库的高性能电子表格</h2>
+                    <p class="layer-desc">
+                        基于 GridCraft 引擎打造，告别在外部表格与笔记间反复粘贴。让数据计算、筛选分析与原生图表直接生长在文档之中。
+                    </p>
+                    <ul class="feature-list">
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18M3 15h18M9 3v18"></path></svg>
+                            </div>
+                            <div>
+                                <strong>GridCraft 55+ Excel 公式引擎</strong>
+                                <p>完整覆盖聚合统计、条件逻辑、文本日期与查找引用函数，实时重算零卡顿。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M3 6h18"></path><path d="M7 12h10"></path><path d="M10 18h4"></path></svg>
+                            </div>
+                            <div>
+                                <strong>拖拽多选 / 自动填充 / 排序筛选 / 冻结表头</strong>
+                                <p>桌面级电子表格交互体验，公式编辑时自动高亮数据源单元格区域。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+                            </div>
+                            <div>
+                                <strong>Mochi 原生图表联动</strong>
+                                <p>选区一键生成柱状图、折线图与饼图，数据更新时图表平滑过渡重绘。</p>
+                            </div>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="split-visual">
+                    <div class="visual-card">
+                        <div class="visual-toolbar">
+                            <span>fx  =SUM(B2:B5) / AVERAGE(D2:D5)</span>
+                            <div class="visual-toolbar-pills">
+                                <span class="pill pill-accent">55+ 公式</span>
+                                <span class="pill">冻结表头</span>
+                                <span class="pill">Mochi 图表</span>
+                            </div>
+                        </div>
+                        <div class="visual-body">
+                            <table class="mock-grid-table">
+                                <thead>
+                                    <tr><th>#</th><th>A 季度指标</th><th>B 预算(万)</th><th>C 实际(万)</th><th>D 结余</th></tr>
+                                </thead>
+                                <tbody>
+                                    <tr><td>1</td><td>核心研发</td><td>120</td><td>108</td><td class="cell-formula">=B1-C1 → 12</td></tr>
+                                    <tr><td>2</td><td>云端存储</td><td>36</td><td>29</td><td class="cell-formula">=B2-C2 → 7</td></tr>
+                                    <tr><td>3</td><td>测试设备</td><td>48</td><td>45</td><td class="cell-formula">=B3-C3 → 3</td></tr>
+                                    <tr><td>4</td><td><strong>总计</strong></td><td class="cell-formula cell-highlight">=SUM(B1:B3)</td><td class="cell-formula">=SUM(C1:C3)</td><td class="cell-formula">=SUM(D1:D3)</td></tr>
+                                </tbody>
+                            </table>
+                            <div style="padding:12px 14px;border-radius:10px;background:var(--surface-low);border:1px solid var(--border);display:grid;gap:8px;">
+                                <div style="font-size:11.5px;font-weight:600;color:var(--accent);">Mochi 原生图表预览</div>
+                                <div style="display:flex;align-items:center;gap:10px;font-size:12px;">
+                                    <span style="width:68px;">核心研发</span>
+                                    <div style="flex:1;height:10px;border-radius:5px;background:var(--surface-high);overflow:hidden;"><div style="width:90%;height:100%;background:var(--monet-primary);"></div></div>
+                                    <span style="width:36px;text-align:right;color:var(--text-muted);">90%</span>
+                                </div>
+                                <div style="display:flex;align-items:center;gap:10px;font-size:12px;">
+                                    <span style="width:68px;">云端存储</span>
+                                    <div style="flex:1;height:10px;border-radius:5px;background:var(--surface-high);overflow:hidden;"><div style="width:81%;height:100%;background:var(--accent);"></div></div>
+                                    <span style="width:36px;text-align:right;color:var(--text-muted);">81%</span>
+                                </div>
+                                <div style="display:flex;align-items:center;gap:10px;font-size:12px;">
+                                    <span style="width:68px;">测试设备</span>
+                                    <div style="flex:1;height:10px;border-radius:5px;background:var(--surface-high);overflow:hidden;"><div style="width:94%;height:100%;background:#10b981;"></div></div>
+                                    <span style="width:36px;text-align:right;color:var(--text-muted);">94%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 5: ARCHITECTURE & ECOSYSTEM (1:1 MermaidRenderer.kt Flowchart) -->
+        <section id="architecture" class="story-layer">
+            <div class="container reveal">
+                <div class="layer-eyebrow">05 / 架构与生态 ARCHITECTURE</div>
+                <h2 class="layer-title">CRDT 无冲突引擎 + 内容寻址 + AI 协议就绪</h2>
+                <p class="layer-desc">
+                    所有数据优先保存在你的本地设备，借助 Automerge CRDT 与 SHA-256 内容寻址实现增量去重与端到端加密同步，并通过内置 MCP 服务安全接入 AI 工作流。
+                </p>
+
+                <!-- 1:1 Replica of MermaidRenderer.kt Flowchart Visual Specification -->
+                <div class="mermaid-card" aria-label="Renako 架构流程图">
+                    <div class="mermaid-card-label">Mermaid</div>
+                    <svg class="mermaid-svg" viewBox="0 0 960 220" role="img" aria-label="笺纸 绘板 算表 到 Automerge CRDT 到 SHA-256 内容寻址 CAS 到 S3 WebDAV E2EE 同步与内置 MCP 服务">
+                        <!-- Edges (solid & dashed, open chevron arrowheads matching MermaidRenderer.kt) -->
+                        <!-- N1 -> N2 -->
+                        <line class="mermaid-edge" x1="204" y1="110" x2="262" y2="110"></line>
+                        <line class="mermaid-edge" x1="262" y1="110" x2="254.2" y2="105.5"></line>
+                        <line class="mermaid-edge" x1="262" y1="110" x2="254.2" y2="114.5"></line>
+
+                        <!-- N2 -> N3 -->
+                        <line class="mermaid-edge" x1="428" y1="110" x2="486" y2="110"></line>
+                        <line class="mermaid-edge" x1="486" y1="110" x2="478.2" y2="105.5"></line>
+                        <line class="mermaid-edge" x1="486" y1="110" x2="478.2" y2="114.5"></line>
+
+                        <!-- N3 -> N4 (top branch: E2EE Sync) -->
+                        <line class="mermaid-edge" x1="654" y1="110" x2="734" y2="58"></line>
+                        <line class="mermaid-edge" x1="734" y1="58" x2="725.0" y2="58.5"></line>
+                        <line class="mermaid-edge" x1="734" y1="58" x2="730.0" y2="66.0"></line>
+                        <text class="mermaid-edge-text" x="688" y="68">E2EE 加密</text>
+
+                        <!-- N3 -.-> N5 (bottom branch: dashed MCP) -->
+                        <line class="mermaid-edge mermaid-edge-dashed" x1="654" y1="110" x2="734" y2="162"></line>
+                        <line class="mermaid-edge" x1="734" y1="162" x2="730.0" y2="154.0"></line>
+                        <line class="mermaid-edge" x1="734" y1="162" x2="725.0" y2="161.5"></line>
+                        <text class="mermaid-edge-text" x="688" y="156">本地协议</text>
+
+                        <!-- Node 1: RECT -->
+                        <rect class="mermaid-node-rect" x="24" y="84" width="180" height="52"></rect>
+                        <text class="mermaid-node-text" x="114" y="110">笺纸 / 绘板 / 算表</text>
+
+                        <!-- Node 2: ROUND (rx=14) -->
+                        <rect class="mermaid-node-round" x="262" y="84" width="166" height="52" rx="14" ry="14"></rect>
+                        <text class="mermaid-node-text" x="345" y="110">Automerge CRDT</text>
+
+                        <!-- Node 3: DIAMOND -->
+                        <polygon class="mermaid-node-diamond" points="570,66 654,110 570,154 486,110"></polygon>
+                        <text class="mermaid-node-text" x="570" y="110">SHA-256 CAS</text>
+
+                        <!-- Node 4: RECT (S3 / WebDAV / E2EE) -->
+                        <rect class="mermaid-node-rect" x="734" y="32" width="202" height="52"></rect>
+                        <text class="mermaid-node-text" x="835" y="58">S3 / WebDAV / E2EE 同步</text>
+
+                        <!-- Node 5: CIRCLE / OVAL (MCP) -->
+                        <ellipse class="mermaid-node-circle" cx="835" cy="162" rx="96" ry="30"></ellipse>
+                        <text class="mermaid-node-text" x="835" y="162">内置 MCP 服务</text>
+                    </svg>
+                </div>
+
+                <div class="arch-pillars">
+                    <div class="pillar-card">
+                        <h3>
+                            <svg class="icon" style="color:var(--monet-primary)" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" y1="9" x2="6" y2="21"></line></svg>
+                            Automerge CRDT
+                        </h3>
+                        <p>离线编辑后自动按操作粒度合并，多端并发修改同一篇笔记也不会产生冲突副本。</p>
+                    </div>
+                    <div class="pillar-card">
+                        <h3>
+                            <svg class="icon" style="color:var(--accent)" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                            SHA-256 CAS + E2EE
+                        </h3>
+                        <p>附件与大文件按内容哈希自动去重存储，上传 S3 或 WebDAV 前全程本地端到端加密。</p>
+                    </div>
+                    <div class="pillar-card">
+                        <h3>
+                            <svg class="icon" style="color:#10b981" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"></rect><rect width="6" height="6" x="9" y="9" rx="1"></rect><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"></path></svg>
+                            内置本地 MCP 服务
+                        </h3>
+                        <p>一键开启本地 Model Context Protocol 端点，让 AI 助手安全检索与引用你的知识库。</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 6: COMPOSE WEB DEMO -->
+        <section id="demo" class="story-layer story-layer--alt">
+            <div class="container reveal">
+                <div class="layer-eyebrow">06 / 在线体验 COMPOSE WEB DEMO</div>
+                <h2 class="layer-title">无需安装，在浏览器中直接运行 Renako</h2>
+                <p class="layer-desc">
+                    基于 Kotlin/Wasm 与 Compose Multiplatform 编译驱动。立即在下方窗口或全屏模式体验笺纸编辑、实时 Mermaid 渲染、绘板手绘与算表公式计算。
+                </p>
+
+                <div class="demo-frame-shell">
+                    <div class="visual-toolbar">
+                        <span>Renako Compose Multiplatform (WasmGC) 交互式沙盒</span>
+                        <div class="visual-toolbar-pills">
+                            <a class="btn" style="height:28px;font-size:12px;padding:0 10px;" href="demo/index.html" target="_blank" rel="noopener noreferrer">
+                                <svg class="icon" style="width:13px;height:13px;" viewBox="0 0 24 24"><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>
+                                <span>全屏打开 /demo/</span>
+                            </a>
+                        </div>
+                    </div>
+
+                    <div id="demo-viewport" class="demo-viewport">
+                        <div id="demo-placeholder" class="demo-placeholder">
+                            <img src="assets/icon.png" alt="Renako" style="width:54px;height:54px;border-radius:14px;" />
+                            <h3>启动 Compose Web 在线工作区</h3>
+                            <p id="demo-wasm-hint">
+                                点击下方按钮在当前页面加载 WasmGC 交互沙盒，或直接新窗口全屏打开。所有示例修改仅保存在本地浏览器内存。
+                            </p>
+                            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
+                                <button id="launch-inline-demo" class="btn btn-primary btn-lg" type="button">
+                                    <svg class="icon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>
+                                    <span>在此启动在线体验</span>
+                                </button>
+                                <a class="btn btn-lg" href="demo/index.html" target="_blank" rel="noopener noreferrer">全屏体验 /demo/</a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 7: ALL-PLATFORM DOWNLOAD CENTER -->
+        <section id="download" class="story-layer">
+            <div class="container reveal">
+                <div class="download-header">
+                    <div>
+                        <div class="layer-eyebrow">07 / 全平台下载 DOWNLOAD</div>
+                        <h2 class="layer-title">原生性能，覆盖桌面与移动终端</h2>
+                        <p class="layer-desc">
+                            自动同步 GitHub Releases 最新构建，并内置稳定版本兜底链接，确保随时高速直达。
+                        </p>
+                    </div>
+                    <div class="release-meta">
+                        <span>当前版本</span>
+                        <span id="release-version-tag" class="release-badge">v27.1.2.1</span>
+                        <span id="release-source-status">正在检查 GitHub Releases</span>
+                        <a id="release-notes-link" href="https://github.com/YukiHimeno/Renako/releases/tag/v27.1.2.1" target="_blank" rel="noopener noreferrer" style="color:var(--monet-primary);font-weight:600;">发布日志</a>
+                    </div>
+                </div>
+
+                <div class="download-grid">
+                    <!-- Linux -->
+                    <div id="platform-linux" class="platform-card">
+                        <div class="platform-head">
+                            <div class="platform-title">
+                                <svg class="icon" style="width:20px;height:20px;color:var(--monet-primary)" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                                <span>Linux</span>
+                            </div>
+                            <span class="detected-tag">当前系统</span>
+                        </div>
+                        <p class="platform-desc">支持 Ubuntu / Debian / Fedora / Arch 及主流发行版 (x86_64)。</p>
+                        <div class="asset-list">
+                            <a id="dl-deb" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/renako_27.1.21-1_amd64.deb">
+                                <div class="asset-link-main"><span class="asset-format">DEB 安装包 (.deb)</span><span class="asset-note">Ubuntu / Debian / Mint</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                            <a id="dl-rpm" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/renako-27.1.21-1.x86_64.rpm">
+                                <div class="asset-link-main"><span class="asset-format">RPM 安装包 (.rpm)</span><span class="asset-note">Fedora / RHEL / openSUSE</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                            <a id="dl-appimage" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/Renako-27.1.2.1-x86_64.AppImage">
+                                <div class="asset-link-main"><span class="asset-format">AppImage 便携版 (.AppImage)</span><span class="asset-note">免安装即开即用</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                            <a id="dl-flatpak" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/Renako-27.1.2.1-x86_64.flatpak">
+                                <div class="asset-link-main"><span class="asset-format">Flatpak 沙盒包 (.flatpak)</span><span class="asset-note">跨发行版隔离运行</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                        </div>
+                    </div>
+
+                    <!-- Windows -->
+                    <div id="platform-windows" class="platform-card">
+                        <div class="platform-head">
+                            <div class="platform-title">
+                                <svg class="icon" style="width:20px;height:20px;color:var(--monet-primary)" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="1"></rect><rect width="8" height="8" x="13" y="3" rx="1"></rect><rect width="8" height="8" x="3" y="13" rx="1"></rect><rect width="8" height="8" x="13" y="13" rx="1"></rect></svg>
+                                <span>Windows</span>
+                            </div>
+                            <span class="detected-tag">当前系统</span>
+                        </div>
+                        <p class="platform-desc">原生适配 Windows 10 / 11 (x64)，内置独立运行环境无需额外配置 Java。</p>
+                        <div class="asset-list">
+                            <a id="dl-msi" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/Renako-27.1.21.msi">
+                                <div class="asset-link-main"><span class="asset-format">MSI 标准安装包 (.msi)</span><span class="asset-note">自动注册开始菜单与快捷方式</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                            <a id="dl-zip" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/Renako-windows-x64-portable.zip">
+                                <div class="asset-link-main"><span class="asset-format">便携免安装版 (.zip)</span><span class="asset-note">解压即可随身运行</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                        </div>
+                    </div>
+
+                    <!-- Android -->
+                    <div id="platform-android" class="platform-card">
+                        <div class="platform-head">
+                            <div class="platform-title">
+                                <svg class="icon" style="width:20px;height:20px;color:var(--monet-primary)" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+                                <span>Android</span>
+                            </div>
+                            <span class="detected-tag">当前系统</span>
+                        </div>
+                        <p class="platform-desc">支持手机与平板自适应布局、手写笔压感与后台云端同步。</p>
+                        <div class="asset-list">
+                            <a id="dl-apk" class="asset-link" href="https://github.com/YukiHimeno/Renako/releases/download/v27.1.2.1/Renako-27.1.2.1-android-signed.apk">
+                                <div class="asset-link-main"><span class="asset-format">固定签名安装包 (.apk)</span><span class="asset-note">支持后续版本平滑覆盖升级</span></div>
+                                <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="site-footer">
+        <div class="container footer-inner">
+            <div style="display:flex;align-items:center;gap:10px;">
+                <img src="assets/icon.png" alt="Renako" style="width:22px;height:22px;border-radius:6px;" />
+                <span>Renako | 本地优先全栈知识工作空间</span>
+            </div>
+            <div class="footer-links">
+                <a href="demo/index.html">Web Demo</a>
+                <a href="#download">全平台下载</a>
+                <a href="https://github.com/YukiHimeno/Renako" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+                <a href="https://github.com/YukiHimeno/Renako/releases" target="_blank" rel="noopener noreferrer">历史版本</a>
+            </div>
+        </div>
+    </footer>
+
+    <script src="app.js"></script>
+</body>
+</html>

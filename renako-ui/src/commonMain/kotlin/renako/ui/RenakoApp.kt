@@ -1,13 +1,16 @@
 package renako.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -60,10 +64,14 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.collections.immutable.persistentListOf
 import renako.core.folio.ObsidianMarkdownParser
 import renako.core.model.NoteSummary
@@ -720,75 +728,128 @@ private fun ObsidianDesktopWorkspace(
 private fun MobileMochiWorkspace(
     state: RenakoAppState,
 ) {
-    val sidebarState = rememberMochiSidebarState(initiallyOpen = false)
+    var sidebarOpen by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember { mutableStateOf(0f) }
     val colors = MochiTheme.colorScheme
     val textStyles = MochiTheme.textStyles
     val border = colors.outlineVariant.copy(alpha = 0.55f)
+    val density = LocalDensity.current
+    val drawerWidth = 304.dp
+    val drawerWidthPx = with(density) { drawerWidth.toPx() }
 
     val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+    val drawerProgress by animateFloatAsState(
+        targetValue = if (sidebarOpen) 1f else 0f,
+        animationSpec = MochiSprings.smooth(),
+        label = "mobileDrawerProgress",
+    )
 
-    MochiSidebarLayout(
-        state = sidebarState,
-        sidebar = {
-            NoteExplorerColumn(
-                state = state,
-                onNoteClicked = { sidebarState.close() },
+    // TRUE Full-Bleed Edge-to-Edge Container:
+    // Both the main editor AND the sliding sidebar drawer extend from physical y=0 (behind status bar)
+    // all the way down to physical y=screenHeight (behind the transparent bottom gesture pill!).
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.surfaceContainerLowest),
+    ) {
+        MochiMaterialsScope(MochiMaterials()) {
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.surfaceContainerLow)
-                    .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Start)),
-            )
-        },
-        content = {
-            MochiMaterialsScope(MochiMaterials()) {
-                // TRUE Edge-to-Edge: top bar extends behind status bar/cutout, and the active editor
-                // (Folio text / Canvas drawing / Grid cells) renders & scrolls ALL THE WAY behind the
-                // transparent bottom gesture pill! Only IME keyboard pushes content up when typing.
+                    .background(colors.surfaceContainerLowest),
+            ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.surfaceContainerLowest),
+                        .fillMaxWidth()
+                        .background(colors.surfaceContainerLow)
+                        .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.surfaceContainerLow)
-                            .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                            .height(50.dp)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            RibbonIconButton("menu", active = sidebarState.isOpen) { sidebarState.toggle() }
-                            BasicText(
-                                text = state.selectedNote?.meta?.title ?: "Renako",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = textStyles.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.weight(1f),
-                            )
-                            CloudSyncStatusPill(status = state.cloudSyncStatus, onClick = { state.syncNow() })
-                            RibbonIconButton("settings", active = state.showSettingsDialog) { state.showSettingsDialog = true }
-                        }
+                        RibbonIconButton("menu", active = sidebarOpen) { sidebarOpen = !sidebarOpen }
+                        BasicText(
+                            text = state.selectedNote?.meta?.title ?: "Renako",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = textStyles.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f),
+                        )
+                        CloudSyncStatusPill(status = state.cloudSyncStatus, onClick = { state.syncNow() })
+                        RibbonIconButton("settings", active = state.showSettingsDialog) { state.showSettingsDialog = true }
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(border))
-                    ActiveNoteEditorHost(
-                        state = state,
-                        isCompactMobile = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .windowInsetsPadding(topInsets.only(WindowInsetsSides.Horizontal))
-                            .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom)),
-                    )
                 }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(border))
+                ActiveNoteEditorHost(
+                    state = state,
+                    isCompactMobile = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(topInsets.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom)),
+                )
             }
-        },
-    )
+        }
+
+        // Full-bleed edge-to-edge scrim & sliding sidebar drawer
+        val effectiveProgress = (drawerProgress + dragOffsetPx / drawerWidthPx).coerceIn(0f, 1f)
+        if (effectiveProgress > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.36f * effectiveProgress))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        sidebarOpen = false
+                        dragOffsetPx = 0f
+                    },
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(drawerWidth)
+                    .offset { IntOffset(x = ((-1f + effectiveProgress) * drawerWidthPx).roundToInt(), y = 0) }
+                    .pointerInput(drawerWidthPx) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (dragOffsetPx < -drawerWidthPx * 0.25f) {
+                                    sidebarOpen = false
+                                }
+                                dragOffsetPx = 0f
+                            },
+                            onDragCancel = { dragOffsetPx = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(-drawerWidthPx, 0f)
+                            },
+                        )
+                    },
+            ) {
+                NoteExplorerColumn(
+                    state = state,
+                    onNoteClicked = {
+                        sidebarOpen = false
+                        dragOffsetPx = 0f
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(colors.surfaceContainerLow)
+                        .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                        .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom)),
+                )
+                Box(Modifier.width(1.dp).fillMaxHeight().background(border))
+            }
+        }
+    }
 }
 
 @Composable
@@ -1480,6 +1541,9 @@ private fun ActiveNoteEditorHost(
                 isCompactMobile = isCompactMobile,
                 contentFontFamily = contentFontFamily,
                 jumpToLineRequest = state.jumpToLineRequest,
+                externalSelection = state.activeFolioSelection,
+                externalSelectionToken = state.folioSelectionSyncToken,
+                onGlobalSelectionChange = { state.updateFolioSelection(it) },
                 modifier = modifier,
             )
         }

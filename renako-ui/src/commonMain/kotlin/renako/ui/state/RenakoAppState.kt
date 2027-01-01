@@ -3,6 +3,7 @@ package renako.ui.state
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -230,6 +231,10 @@ class RenakoAppState(
 
     // Active note content states
     var activeFolioMarkdown by mutableStateOf("")
+        private set
+    var activeFolioSelection by mutableStateOf(TextRange.Zero)
+        private set
+    var folioSelectionSyncToken by mutableStateOf(0L)
         private set
     var activeCanvasDoc by mutableStateOf(ExcalidrawDocument())
         private set
@@ -612,9 +617,9 @@ class RenakoAppState(
         when (note.meta.type) {
             NoteType.FOLIO -> {
                 val isImg = ref.mimeType.startsWith("image/", ignoreCase = true)
-                val snippet = if (isImg) "\n\n![${ref.fileName}](${ref.uri})\n" else "\n\n[${ref.fileName}](${ref.uri})\n"
-                updateFolioMarkdown(activeFolioMarkdown + snippet)
-                notify("已插入到当前笺纸", ref.fileName)
+                val snippet = if (isImg) "![${ref.fileName}](${ref.uri})" else "[${ref.fileName}](${ref.uri})"
+                insertIntoActiveFolioAtCursor(snippet)
+                notify("已插入到当前光标处", ref.fileName)
             }
             NoteType.CANVAS -> {
                 if (ref.mimeType.equals("application/pdf", ignoreCase = true)) {
@@ -997,7 +1002,11 @@ class RenakoAppState(
     private fun loadActiveNoteContent() {
         val note = selectedNote ?: return
         when (note.meta.type) {
-            NoteType.FOLIO -> activeFolioMarkdown = repository.readFolioContent(note.meta.id)
+            NoteType.FOLIO -> {
+                val content = repository.readFolioContent(note.meta.id)
+                activeFolioMarkdown = content
+                activeFolioSelection = TextRange(content.length)
+            }
             NoteType.CANVAS -> activeCanvasDoc = repository.readCanvasDocument(note.meta.id)
             NoteType.GRID -> activeGridDoc = repository.readGridDocument(note.meta.id)
         }
@@ -1043,6 +1052,22 @@ class RenakoAppState(
         reloadNotes()
         markDirtyAndAutoPush(index = true)
         notify("已移至回收站")
+    }
+
+    fun updateFolioSelection(range: TextRange) {
+        val len = activeFolioMarkdown.length
+        activeFolioSelection = TextRange(range.start.coerceIn(0, len), range.end.coerceIn(0, len))
+    }
+
+    fun insertIntoActiveFolioAtCursor(snippet: String) {
+        val md = activeFolioMarkdown
+        val sMin = minOf(activeFolioSelection.start, activeFolioSelection.end).coerceIn(0, md.length)
+        val sMax = maxOf(activeFolioSelection.start, activeFolioSelection.end).coerceIn(0, md.length)
+        val updated = md.substring(0, sMin) + snippet + md.substring(sMax)
+        val nextPos = (sMin + snippet.length).coerceIn(0, updated.length)
+        activeFolioSelection = TextRange(nextPos)
+        folioSelectionSyncToken++
+        updateFolioMarkdown(updated)
     }
 
     fun updateFolioMarkdown(markdown: String) {
@@ -1212,9 +1237,9 @@ class RenakoAppState(
                 repository.cas.put(picked.bytes, picked.fileName, picked.mimeType)
             }
             casBlobCount = repository.cas.listHashes().size
-            updateFolioMarkdown(activeFolioMarkdown.trimEnd() + "\n\n![${ref.fileName}](${ref.uri})\n")
+            insertIntoActiveFolioAtCursor("![${ref.fileName}](${ref.uri})")
             markDirtyAndAutoPush(noteId = id, blobs = true)
-            notify("图片已存入 CAS", "SHA-256: ${ref.sha256.take(12)}…")
+            notify("图片已存入 CAS 并插入光标处", "SHA-256: ${ref.sha256.take(12)}…")
         }
     }
 

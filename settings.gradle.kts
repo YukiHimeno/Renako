@@ -32,6 +32,7 @@ val hasAndroidSdk: Boolean = run {
 include(":renako-core")
 include(":renako-ui")
 include(":app-desktop")
+include(":app-web")
 if (hasAndroidSdk) {
     include(":app-android")
 }
