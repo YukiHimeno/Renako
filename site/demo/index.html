@@ -200,15 +200,25 @@
             };
             document.body.appendChild(script);
 
-            // Auto-hide loader once Compose canvas mounts
-            var observer = new MutationObserver(function () {
-                var canvas = document.querySelector("canvas");
-                if (canvas) {
+            // Auto-hide loader once Compose viewport mounts (supports Shadow DOM & light DOM)
+            function checkMounted() {
+                var root = document.getElementById("compose-root");
+                if (
+                    document.querySelector("canvas") ||
+                    (root && (root.shadowRoot || root.childElementCount > 0))
+                ) {
                     window.__renakoHideLoader();
-                    observer.disconnect();
+                    return true;
                 }
+                return false;
+            }
+            var observer = new MutationObserver(function () {
+                if (checkMounted()) observer.disconnect();
             });
             observer.observe(document.body, { childList: true, subtree: true });
+            var poll = setInterval(function () {
+                if (checkMounted()) clearInterval(poll);
+            }, 150);
         })();
     </script>
 </body>

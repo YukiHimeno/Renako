@@ -82,9 +82,9 @@ private data class CanvasStroke(
 )
 
 private val DefaultFolioWelcome = """
-# Renako 全栈知识工作空间
+# Renako 本地优先笔记软件
 
-欢迎来到 Renako Compose Multiplatform (WasmGC) 在线体验环境。你可以在浏览器中直接体验 **笺纸 (Folio)** / **绘板 (Canvas)** / **算表 (Grid)** 三位一体的本地优先知识引擎。
+欢迎来到 Renako Compose Multiplatform (WasmGC) 在线体验环境。你可以在浏览器中直接体验 **笺纸 (Folio)** / **绘板 (Canvas)** / **算表 (Grid)** 三位一体的本地优先笔记软件。
 
 ## 核心架构特性
 
@@ -383,7 +383,7 @@ fun RenakoWebDemoApp() {
                         }
 
                         BasicText(
-                            text = "本地知识库 (${notes.size})",
+                            text = "全部笔记 (${notes.size})",
                             style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariant),
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                         )

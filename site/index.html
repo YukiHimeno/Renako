@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Renako | 本地优先全栈知识工作空间</title>
-    <meta name="description" content="Renako 是一款集笺纸 Folio / 绘板 Canvas / 算表 Grid 于一体的本地优先知识工作空间，支持 Automerge CRDT、SHA-256 内容寻址、S3 / WebDAV 端到端加密同步与内置 MCP 服务。" />
+    <title>Renako | 本地优先全平台笔记软件</title>
+    <meta name="description" content="Renako 是一款集笺纸 Folio / 绘板 Canvas / 算表 Grid 于一体的本地优先笔记软件，支持 Automerge CRDT、SHA-256 内容寻址、S3 / WebDAV 端到端加密同步与内置 MCP 服务。" />
     <link rel="icon" type="image/png" href="assets/icon.png" />
     <link rel="stylesheet" href="styles.css" />
 </head>
@@ -24,6 +24,7 @@
                         <a href="#canvas">绘板</a>
                         <a href="#grid">算表</a>
                         <a href="#architecture">架构</a>
+                        <a href="#mcp">MCP</a>
                         <a href="#demo">在线体验</a>
                         <a href="#download">下载</a>
                     </nav>
@@ -56,10 +57,10 @@
                     </div>
                     <h1 class="hero-title">
                         把 <span>笺纸 / 绘板 / 算表</span><br />
-                        装进同一座本地知识库
+                        装进同一款本地笔记软件
                     </h1>
                     <p class="hero-subtitle">
-                        Renako 是基于 Compose Multiplatform 与 Mochi Design 构建的本地优先知识工作空间。融合流式文档、压感白板与公式算表，依托 Automerge CRDT 与 SHA-256 内容寻址实现无冲突端到端同步。
+                        Renako 是基于 Compose Multiplatform 与 Mochi Design 构建的本地优先全平台笔记软件。融合流式文档、压感白板与公式算表，依托 Automerge CRDT 与 SHA-256 内容寻址实现无冲突端到端同步。
                     </p>
                     <div class="hero-cta-row">
                         <a class="btn btn-primary btn-lg" href="#download">
@@ -125,7 +126,7 @@
                             </div>
                             <div>
                                 <strong>双向链接与精美 PDF 导出</strong>
-                                <p>通过 `[[笔记名]]` 编织知识图谱，一键导出含数学公式与矢量图表的出版级 PDF。</p>
+                                <p>通过 `[[笔记名]]` 串联关联笔记与反向链接，一键导出含数学公式与矢量图表的清晰 PDF。</p>
                             </div>
                         </li>
                     </ul>
@@ -249,7 +250,7 @@
             <div class="container split-grid reveal">
                 <div>
                     <div class="layer-eyebrow">04 / 算表 GRID</div>
-                    <h2 class="layer-title">内嵌于知识库的高性能电子表格</h2>
+                    <h2 class="layer-title">内嵌于笔记的高性能电子表格</h2>
                     <p class="layer-desc">
                         内置高性能电子表格计算引擎，告别在外部表格与笔记间反复粘贴。让数据计算、筛选分析与原生图表直接生长在文档之中。
                     </p>
@@ -408,16 +409,85 @@
                             <svg class="icon" style="color:#10b981" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"></rect><rect width="6" height="6" x="9" y="9" rx="1"></rect><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"></path></svg>
                             内置本地 MCP 服务
                         </h3>
-                        <p>一键开启本地 Model Context Protocol 端点，让 AI 助手安全检索与引用你的知识库。</p>
+                        <p>一键开启本地 Model Context Protocol 端点，让 AI 助手安全检索与读写你的笔记。</p>
                     </div>
                 </div>
             </div>
         </section>
 
-        <!-- LAYER 6: COMPOSE WEB DEMO -->
-        <section id="demo" class="story-layer story-layer--alt">
+        <!-- LAYER 6: BUILT-IN MCP SERVER -->
+        <section id="mcp" class="story-layer story-layer--alt">
+            <div class="container split-grid reveal">
+                <div>
+                    <div class="layer-eyebrow">06 / 内置 MCP 服务</div>
+                    <h2 class="layer-title">把本地笔记安全接入任意 AI 助手</h2>
+                    <p class="layer-desc">
+                        Renako 内置原生本地 MCP（Model Context Protocol）服务端，无需安装 Node.js 或任何插件。在设置中打开开关，即可让 Claude Desktop、Cursor、Antigravity 等 AI 客户端直接检索与编辑你的笔记。
+                    </p>
+                    <ul class="feature-list">
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"></rect><rect width="6" height="6" x="9" y="9" rx="1"></rect><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"></path></svg>
+                            </div>
+                            <div>
+                                <strong>桌面端与手机端全平台原生内置</strong>
+                                <p>采用轻量级纯标准 Socket 实现，Windows / Linux / Android 均可一键启停，零外部运行时依赖。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                            </div>
+                            <div>
+                                <strong>完整的笔记读写与检索工具集</strong>
+                                <p>向 AI 暴露目录浏览、关键词搜索、读取与修改笺纸、读取算表数据及自动生成摘要等标准 MCP 工具，所有变更实时进入 CRDT 同步队列。</p>
+                            </div>
+                        </li>
+                        <li class="feature-item">
+                            <div class="feature-item-icon">
+                                <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                            </div>
+                            <div>
+                                <strong>仅限本机回环访问，隐私完全可控</strong>
+                                <p>默认仅监听 127.0.0.1:38471，不暴露公网端口，支持随时在设置面板自定义端口或一键关闭。</p>
+                            </div>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="split-visual">
+                    <div class="visual-card">
+                        <div class="visual-toolbar">
+                            <span>MCP 本地端点 / 127.0.0.1:38471</span>
+                            <div class="visual-toolbar-pills">
+                                <span class="pill pill-accent">JSON-RPC 2.0</span>
+                                <span class="pill">零依赖</span>
+                            </div>
+                        </div>
+                        <div class="visual-body" style="display:grid;gap:14px;">
+                            <pre style="margin:0;padding:14px 16px;border-radius:10px;background:var(--surface-low);border:1px solid var(--border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.65;color:var(--text);overflow-x:auto;">{
+  "mcpServers": {
+    "renako": {
+      "url": "http://127.0.0.1:38471/mcp"
+    }
+  }
+}</pre>
+                            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12px;">
+                                <div class="folio-slash-item"><span class="pill pill-accent">list_notes</span><span>列出目录与笔记</span></div>
+                                <div class="folio-slash-item"><span class="pill pill-accent">search_notes</span><span>全文检索笔记内容</span></div>
+                                <div class="folio-slash-item"><span class="pill pill-accent">read_note</span><span>读取笺纸 / 算表</span></div>
+                                <div class="folio-slash-item"><span class="pill pill-accent">update_note</span><span>写入并同步 CRDT</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- LAYER 7: COMPOSE WEB DEMO -->
+        <section id="demo" class="story-layer">
             <div class="container reveal">
-                <div class="layer-eyebrow">06 / 在线体验 COMPOSE WEB DEMO</div>
+                <div class="layer-eyebrow">07 / 在线体验 COMPOSE WEB DEMO</div>
                 <h2 class="layer-title">无需安装，在浏览器中直接运行 Renako</h2>
                 <p class="layer-desc">
                     基于 Kotlin/Wasm 与 Compose Multiplatform 编译驱动。立即在下方窗口或全屏模式体验笺纸编辑、实时 Mermaid 渲染、绘板手绘与算表公式计算。
@@ -454,12 +524,12 @@
             </div>
         </section>
 
-        <!-- LAYER 7: ALL-PLATFORM DOWNLOAD CENTER -->
-        <section id="download" class="story-layer">
+        <!-- LAYER 8: ALL-PLATFORM DOWNLOAD CENTER -->
+        <section id="download" class="story-layer story-layer--alt">
             <div class="container reveal">
                 <div class="download-header">
                     <div>
-                        <div class="layer-eyebrow">07 / 全平台下载 DOWNLOAD</div>
+                        <div class="layer-eyebrow">08 / 全平台下载 DOWNLOAD</div>
                         <h2 class="layer-title">原生性能，覆盖桌面与移动终端</h2>
                         <p class="layer-desc">
                             自动同步 GitHub Releases 最新构建，并内置稳定版本兜底链接，确保随时高速直达。
@@ -552,7 +622,7 @@
         <div class="container footer-inner">
             <div style="display:flex;align-items:center;gap:10px;">
                 <img src="assets/icon.png" alt="Renako" style="width:22px;height:22px;border-radius:6px;" />
-                <span>Renako | 本地优先全栈知识工作空间</span>
+                <span>Renako | 本地优先全平台笔记软件</span>
             </div>
             <div class="footer-links">
                 <a href="demo/">Web Demo</a>
