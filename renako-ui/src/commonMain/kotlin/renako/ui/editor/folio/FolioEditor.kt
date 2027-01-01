@@ -13,12 +13,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -38,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -69,7 +76,11 @@ import androidx.compose.ui.input.pointer.isCtrlPressed as isPointerCtrlPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -93,6 +104,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 import renako.core.canvas.ExcalidrawDocument
 import renako.core.cas.ContentAddressedStore
 import renako.core.folio.MarkdownBlock
@@ -103,8 +115,10 @@ import renako.core.grid.FormulaEngine
 import renako.core.grid.GridDocument
 import renako.core.model.NoteSummary
 import renako.core.model.NoteType
+import renako.ui.components.EditorRightClickMenuHost
 import renako.ui.platform.PlatformBridge
 import ui.feice.mochi.basic.MochiCheckbox
+import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.theme.MochiTheme
@@ -167,6 +181,136 @@ private fun findLinkAtOffset(text: String, offset: Int): DetectedFolioLink? {
     return null
 }
 
+private data class SlashCommandItem(
+    val id: String,
+    val label: String,
+    val keywords: String,
+    val icon: String,
+    val snippetProvider: () -> String,
+)
+
+private val FolioSlashCommands = listOf(
+    SlashCommandItem("h1", "一级标题", "h1 heading 标题 bt", "heading-1") { "# " },
+    SlashCommandItem("h2", "二级标题", "h2 heading 标题 bt", "heading-2") { "## " },
+    SlashCommandItem("h3", "三级标题", "h3 heading 标题 bt", "heading-3") { "### " },
+    SlashCommandItem("todo", "待办清单", "todo task check 待办 db", "check-square") { "- [ ] " },
+    SlashCommandItem("table", "表格", "table bg 表格", "table") { "| 列 1 | 列 2 |\n| --- | --- |\n| 值 A | 值 B |\n" },
+    SlashCommandItem("math", "块级公式", "math latex formula 公式 gs", "sigma") { "$$\nE = mc^2\n$$\n" },
+    SlashCommandItem("inline-math", "行内公式", "inline math latex 行内公式", "sigma") { "\$x^2 + y^2 = r^2\$" },
+    SlashCommandItem("code", "代码块", "code fence 代码 dm", "code") { "```\n\n```\n" },
+    SlashCommandItem("callout", "提示卡片", "callout tip note warning 提示 ts", "info") { "> [!TIP] 提示\n> 在这里输入内容\n" },
+    SlashCommandItem("quote", "引用块", "quote 引用 yy", "quote") { "> " },
+    SlashCommandItem("mermaid", "Mermaid 图表", "mermaid flowchart diagram 流程图 lct", "git-branch") {
+        "```mermaid\nflowchart LR\n  A[开始] --> B(处理)\n  B --> C{判断}\n```\n"
+    },
+    SlashCommandItem("graph", "函数图像", "graph plot function 函数 hs", "trending-up") {
+        "```graph\ntitle: 函数图像\nbounds: [-8, 5, 8, -5]\nelements:\n  - {type: functiongraph, def: [\"f:Math.sin(x)\"], att: {name: \"sin(x)\"}}\n```\n"
+    },
+    SlashCommandItem("hr", "分割线", "hr divider line 分割线 fgx", "minus") { "---\n" },
+    SlashCommandItem("date", "今日日期", "date today 日期 rq", "calendar") { LocalDate.now().toString() },
+)
+
+private val AutoWrapPairs = mapOf(
+    '(' to ')',
+    '[' to ']',
+    '{' to '}',
+    '`' to '`',
+    '$' to '$',
+    '*' to '*',
+    '~' to '~',
+    '=' to '=',
+    '"' to '"',
+    '\'' to '\'',
+)
+
+/**
+ * Smart selection auto-wrap: when text is selected and the user types an opening/pairing symbol
+ * like `(`, `[`, `{`, `` ` ``, `$`, `*`, `~`, `=`, wraps the selected text instead of deleting it!
+ */
+private fun applySmartAutoWrapIfNeeded(oldTfv: TextFieldValue, next: TextFieldValue): TextFieldValue? {
+    if (oldTfv.selection.collapsed) return null
+    val sMin = minOf(oldTfv.selection.start, oldTfv.selection.end).coerceIn(0, oldTfv.text.length)
+    val sMax = maxOf(oldTfv.selection.start, oldTfv.selection.end).coerceIn(0, oldTfv.text.length)
+    val selected = oldTfv.text.substring(sMin, sMax)
+    if (selected.isEmpty()) return null
+
+    // Detect single-char replacement of the selected range
+    val expectedLen = oldTfv.text.length - selected.length + 1
+    if (next.text.length != expectedLen) return null
+    if (next.selection.start != sMin + 1 || !next.selection.collapsed) return null
+    val typedChar = next.text.getOrNull(sMin) ?: return null
+    val closingChar = AutoWrapPairs[typedChar] ?: return null
+
+    val wrapped = oldTfv.text.substring(0, sMin) + typedChar + selected + closingChar + oldTfv.text.substring(sMax)
+    return TextFieldValue(wrapped, TextRange(sMin + 1, sMax + 1))
+}
+
+private fun applyTabIndent(tfv: TextFieldValue, unindent: Boolean): TextFieldValue {
+    val text = tfv.text
+    val sMin = minOf(tfv.selection.start, tfv.selection.end).coerceIn(0, text.length)
+    val sMax = maxOf(tfv.selection.start, tfv.selection.end).coerceIn(0, text.length)
+    val lineStart = text.lastIndexOf('\n', (sMin - 1).coerceAtLeast(0)).let { if (it == -1) 0 else it + 1 }
+    val lineEnd = text.indexOf('\n', sMax).let { if (it == -1) text.length else it }
+    val block = text.substring(lineStart, lineEnd)
+    val lines = block.split('\n')
+
+    var firstDelta = 0
+    var totalDelta = 0
+    val newLines = lines.mapIndexed { idx, line ->
+        if (!unindent) {
+            if (idx == 0) firstDelta = 2
+            totalDelta += 2
+            "  $line"
+        } else {
+            val removed = when {
+                line.startsWith("  ") -> 2
+                line.startsWith("\t") || line.startsWith(" ") -> 1
+                else -> 0
+            }
+            if (idx == 0) firstDelta = -removed
+            totalDelta -= removed
+            line.drop(removed)
+        }
+    }
+    val updated = text.substring(0, lineStart) + newLines.joinToString("\n") + text.substring(lineEnd)
+    val newStart = (sMin + firstDelta).coerceIn(lineStart, updated.length)
+    val newEnd = (sMax + totalDelta).coerceIn(newStart, updated.length)
+    return TextFieldValue(updated, TextRange(newStart, newEnd))
+}
+
+private fun applyLineHeadingLevel(text: String, cursor: Int, level: Int): Pair<String, Int> {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val lineStart = text.lastIndexOf('\n', (safeCursor - 1).coerceAtLeast(0)).let { if (it == -1) 0 else it + 1 }
+    val lineEnd = text.indexOf('\n', safeCursor).let { if (it == -1) text.length else it }
+    val line = text.substring(lineStart, lineEnd)
+    val existing = Regex("^(#{1,6})\\s+").find(line)
+    val newPrefix = "${"#".repeat(level)} "
+    val replacedLine = if (existing != null) {
+        if (existing.groupValues[1].length == level) line.removePrefix(existing.value)
+        else newPrefix + line.removePrefix(existing.value)
+    } else {
+        newPrefix + line
+    }
+    val delta = replacedLine.length - line.length
+    val updated = text.substring(0, lineStart) + replacedLine + text.substring(lineEnd)
+    return updated to (safeCursor + delta).coerceIn(lineStart, updated.length)
+}
+
+private fun toggleTaskPrefixAtCursor(text: String, cursor: Int): Pair<String, Int> {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val lineStart = text.lastIndexOf('\n', (safeCursor - 1).coerceAtLeast(0)).let { if (it == -1) 0 else it + 1 }
+    val lineEnd = text.indexOf('\n', safeCursor).let { if (it == -1) text.length else it }
+    val line = text.substring(lineStart, lineEnd)
+    val replaced = when {
+        Regex("^(\\s*[-*+]\\s+)\\[ \\]\\s+").containsMatchIn(line) -> line.replaceFirst("[ ]", "[x]")
+        Regex("^(\\s*[-*+]\\s+)\\[[xX]\\]\\s+").containsMatchIn(line) -> line.replaceFirst(Regex("\\[[xX]\\]"), "[ ]")
+        else -> "- [ ] $line"
+    }
+    val delta = replaced.length - line.length
+    val updated = text.substring(0, lineStart) + replaced + text.substring(lineEnd)
+    return updated to (safeCursor + delta).coerceIn(lineStart, updated.length)
+}
+
 private enum class FolioViewMode(val label: String) {
     LIVE("流式编辑"),
     PREVIEW("阅读模式"),
@@ -187,6 +331,8 @@ private sealed class DocSegment {
     data class GraphEmbed(override val startLine: Int, override val endLine: Int, val source: String, override val raw: String) : DocSegment()
     data class ImageEmbed(override val startLine: Int, override val endLine: Int, val alt: String, val target: String, val sha256: String?, override val raw: String) : DocSegment()
     data class NoteEmbed(override val startLine: Int, override val endLine: Int, val targetTitle: String, override val raw: String) : DocSegment()
+    data class QuoteEmbed(override val startLine: Int, override val endLine: Int, val body: String, override val raw: String) : DocSegment()
+    data class DividerEmbed(override val startLine: Int, override val endLine: Int, override val raw: String) : DocSegment()
 }
 
 private fun parsePipeRow(line: String): List<String> =
@@ -343,6 +489,30 @@ private fun splitIntoLiveSegments(markdown: String): List<DocSegment> {
             continue
         }
 
+        // 7. Standard Blockquote (> ...) — renders with exact Reading Mode accent card!
+        if (trimmed.startsWith(">")) {
+            flushText(i - 1)
+            val start = i
+            val bodyLines = mutableListOf<String>()
+            while (i < lines.size && lines[i].trimStart().startsWith(">")) {
+                bodyLines.add(lines[i].trimStart().removePrefix(">").trimStart())
+                i++
+            }
+            val end = (i - 1).coerceAtLeast(start)
+            result.add(DocSegment.QuoteEmbed(start, end, bodyLines.joinToString("\n"), lines.subList(start, end + 1).joinToString("\n")))
+            textStart = i
+            continue
+        }
+
+        // 8. Horizontal Rule (--- / *** / ___) — renders with exact Reading Mode 1.dp divider!
+        if (Regex("^(?:---+|\\*\\*\\*+|___+)$").matches(trimmed)) {
+            flushText(i - 1)
+            result.add(DocSegment.DividerEmbed(i, i, lines[i]))
+            i++
+            textStart = i
+            continue
+        }
+
         if (textBuf.isEmpty()) textStart = i
         textBuf.add(lines[i])
         i++
@@ -474,19 +644,167 @@ fun FolioEditor(
         mutableStateOf(initial)
     }
 
-    var globalCursorOffset by remember(noteId) { mutableStateOf(markdown.length) }
+    var globalSelection by remember(noteId) { mutableStateOf(TextRange(markdown.length)) }
+    val globalCursorOffset = globalSelection.end
+    var selectionSyncToken by remember(noteId) { mutableStateOf(0L) }
+    var cursorAnchorInRoot by remember(noteId) { mutableStateOf<Offset?>(null) }
+    var editorOriginInRoot by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var showFindReplace by remember(noteId) { mutableStateOf(false) }
+    var findQuery by remember(noteId) { mutableStateOf("") }
+    var replaceQuery by remember(noteId) { mutableStateOf("") }
+
+    // Dedicated Undo/Redo stack so Ctrl+Z / Ctrl+Y works seamlessly for shortcuts, wrap-toggle, slash commands & typing!
+    val folioUndoStack = remember(noteId) { mutableStateListOf<Pair<String, TextRange>>() }
+    val folioRedoStack = remember(noteId) { mutableStateListOf<Pair<String, TextRange>>() }
+    var lastTypingUndoPushMs by remember(noteId) { mutableStateOf(0L) }
+
+    fun pushUndoSnapshot(text: String, sel: TextRange, force: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastTypingUndoPushMs) < 600L && folioUndoStack.isNotEmpty()) return
+        if (folioUndoStack.lastOrNull()?.first == text) return
+        folioUndoStack.add(text to sel)
+        if (folioUndoStack.size > 80) folioUndoStack.removeAt(0)
+        folioRedoStack.clear()
+        lastTypingUndoPushMs = now
+    }
+
     var sourceTfv by remember(noteId) { mutableStateOf(TextFieldValue(markdown)) }
     if (sourceTfv.text != markdown) {
-        val c = sourceTfv.selection.start.coerceIn(0, markdown.length)
-        sourceTfv = TextFieldValue(markdown, TextRange(c))
+        val s = globalSelection.start.coerceIn(0, markdown.length)
+        val e = globalSelection.end.coerceIn(0, markdown.length)
+        sourceTfv = TextFieldValue(markdown, TextRange(s, e))
+    }
+
+    fun applyMarkdownAndSelection(updated: String, nextSel: TextRange, recordUndo: Boolean = true) {
+        if (recordUndo && updated != markdown) {
+            pushUndoSnapshot(markdown, globalSelection, force = true)
+        }
+        val safeSel = TextRange(nextSel.start.coerceIn(0, updated.length), nextSel.end.coerceIn(0, updated.length))
+        globalSelection = safeSel
+        selectionSyncToken++
+        sourceTfv = TextFieldValue(updated, safeSel)
+        onMarkdownChange(updated)
+    }
+
+    fun performUndo(): Boolean {
+        if (folioUndoStack.isEmpty()) return false
+        folioRedoStack.add(markdown to globalSelection)
+        val (prevText, prevSel) = folioUndoStack.removeAt(folioUndoStack.lastIndex)
+        applyMarkdownAndSelection(prevText, prevSel, recordUndo = false)
+        return true
+    }
+
+    fun performRedo(): Boolean {
+        if (folioRedoStack.isEmpty()) return false
+        folioUndoStack.add(markdown to globalSelection)
+        val (nextText, nextSel) = folioRedoStack.removeAt(folioRedoStack.lastIndex)
+        applyMarkdownAndSelection(nextText, nextSel, recordUndo = false)
+        return true
     }
 
     fun insertAtCursor(snippet: String) {
+        val sMin = minOf(globalSelection.start, globalSelection.end).coerceIn(0, markdown.length)
+        val sMax = maxOf(globalSelection.start, globalSelection.end).coerceIn(0, markdown.length)
+        val updated = markdown.substring(0, sMin) + snippet + markdown.substring(sMax)
+        val nextPos = (sMin + snippet.length).coerceIn(0, updated.length)
+        applyMarkdownAndSelection(updated, TextRange(nextPos))
+    }
+
+    /**
+     * Toggle-wrap selection: pressing Ctrl+B / Ctrl+I / etc. repeatedly alternates between
+     * applying formatting and removing it (never stacking `****text****`!).
+     */
+    fun wrapSelectionOrInsert(prefix: String, suffix: String, placeholder: String = "") {
+        val sMin = minOf(globalSelection.start, globalSelection.end).coerceIn(0, markdown.length)
+        val sMax = maxOf(globalSelection.start, globalSelection.end).coerceIn(0, markdown.length)
+
+        fun isSingleStarInsideBold(leftIdx: Int, rightIdx: Int): Boolean {
+            if (prefix != "*" || suffix != "*") return false
+            val doubleLeft = leftIdx >= 2 && markdown.substring(leftIdx - 2, leftIdx) == "**"
+            val doubleRight = rightIdx + 2 <= markdown.length && markdown.substring(rightIdx, rightIdx + 2) == "**"
+            val tripleLeft = leftIdx >= 3 && markdown.substring(leftIdx - 3, leftIdx) == "***"
+            val tripleRight = rightIdx + 3 <= markdown.length && markdown.substring(rightIdx, rightIdx + 3) == "***"
+            return doubleLeft && doubleRight && !(tripleLeft && tripleRight)
+        }
+
+        // Case A: Surrounding markers immediately outside the selection -> UNWRAP!
+        val hasOuter = sMin >= prefix.length &&
+            sMax + suffix.length <= markdown.length &&
+            markdown.substring(sMin - prefix.length, sMin) == prefix &&
+            markdown.substring(sMax, sMax + suffix.length) == suffix &&
+            !isSingleStarInsideBold(sMin, sMax)
+        if (hasOuter) {
+            val inner = markdown.substring(sMin, sMax)
+            val updated = markdown.substring(0, sMin - prefix.length) + inner + markdown.substring(sMax + suffix.length)
+            val newStart = sMin - prefix.length
+            applyMarkdownAndSelection(updated, TextRange(newStart, newStart + inner.length))
+            return
+        }
+
+        // Case B: Selected text itself starts with prefix & ends with suffix -> UNWRAP!
+        if (sMin < sMax) {
+            val selected = markdown.substring(sMin, sMax)
+            val startsWithSingleStarNotBold = if (prefix == "*" && suffix == "*") {
+                selected.startsWith("*") && selected.endsWith("*") &&
+                    !(selected.startsWith("**") && selected.endsWith("**") && !selected.startsWith("***"))
+            } else {
+                selected.startsWith(prefix) && selected.endsWith(suffix)
+            }
+            if (startsWithSingleStarNotBold && selected.length >= prefix.length + suffix.length) {
+                val unwrapped = selected.substring(prefix.length, selected.length - suffix.length)
+                val updated = markdown.substring(0, sMin) + unwrapped + markdown.substring(sMax)
+                applyMarkdownAndSelection(updated, TextRange(sMin, sMin + unwrapped.length))
+                return
+            }
+        }
+
+        // Case C: Wrap selection (or insert pair with cursor inside)
+        val inner = if (sMin < sMax) markdown.substring(sMin, sMax) else placeholder
+        val updated = markdown.substring(0, sMin) + prefix + inner + suffix + markdown.substring(sMax)
+        val selStart = sMin + prefix.length
+        val selEnd = selStart + inner.length
+        applyMarkdownAndSelection(updated, TextRange(selStart, selEnd))
+    }
+
+    // `/` Slash Command detection + keyboard navigation state
+    val slashMatch = remember(markdown, globalCursorOffset, viewMode) {
+        if (viewMode == FolioViewMode.PREVIEW) null
+        else {
+            val pos = globalCursorOffset.coerceIn(0, markdown.length)
+            val lineStart = markdown.lastIndexOf('\n', (pos - 1).coerceAtLeast(0)).let { if (it == -1) 0 else it + 1 }
+            val linePrefix = markdown.substring(lineStart, pos)
+            val slashIdx = linePrefix.lastIndexOf('/')
+            if (slashIdx != -1) {
+                val beforeSlash = if (slashIdx > 0) linePrefix[slashIdx - 1] else ' '
+                val query = linePrefix.substring(slashIdx + 1)
+                if ((slashIdx == 0 || beforeSlash == ' ' || beforeSlash == '\t') && !query.contains(' ') && query.length <= 16) {
+                    (lineStart + slashIdx) to query
+                } else null
+            } else null
+        }
+    }
+    val slashCandidates = remember(slashMatch) {
+        val q = slashMatch?.second ?: return@remember emptyList()
+        if (q.isEmpty()) FolioSlashCommands
+        else FolioSlashCommands.filter {
+            it.id.contains(q, ignoreCase = true) ||
+                it.label.contains(q, ignoreCase = true) ||
+                it.keywords.contains(q, ignoreCase = true)
+        }
+    }
+    var slashSelectedIdx by remember(slashMatch) { mutableStateOf(0) }
+    var slashDismissedAt by remember(noteId) { mutableStateOf<Int?>(null) }
+    if (slashMatch == null && slashDismissedAt != null) slashDismissedAt = null
+    val showSlashPopup = slashMatch != null && slashCandidates.isNotEmpty() && slashDismissedAt != slashMatch.first
+
+    fun confirmSlashCommand(cmd: SlashCommandItem) {
+        val match = slashMatch ?: return
         val pos = globalCursorOffset.coerceIn(0, markdown.length)
-        val updated = markdown.substring(0, pos) + snippet + markdown.substring(pos)
-        globalCursorOffset = (pos + snippet.length).coerceIn(0, updated.length)
-        sourceTfv = TextFieldValue(updated, TextRange(globalCursorOffset))
-        onMarkdownChange(updated)
+        val start = match.first.coerceIn(0, pos)
+        val snippet = cmd.snippetProvider()
+        val updated = markdown.substring(0, start) + snippet + markdown.substring(pos)
+        slashDismissedAt = null
+        applyMarkdownAndSelection(updated, TextRange(start + snippet.length))
     }
 
     var zoomScale by remember(noteId) { mutableStateOf(1f) }
@@ -500,11 +818,103 @@ fun FolioEditor(
         modifier = modifier
             .fillMaxSize()
             .background(bg)
+            .onGloballyPositioned { coords -> editorOriginInRoot = coords.positionInRoot() }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+
+                // Cursor-anchored Slash Command popup keyboard control: Tab / Up / Down to cycle, Enter to confirm, Esc to dismiss!
+                if (showSlashPopup) {
+                    when (ev.key) {
+                        Key.Tab -> {
+                            slashSelectedIdx = if (ev.isShiftPressed) {
+                                (slashSelectedIdx - 1 + slashCandidates.size) % slashCandidates.size
+                            } else {
+                                (slashSelectedIdx + 1) % slashCandidates.size
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.DirectionDown -> {
+                            slashSelectedIdx = (slashSelectedIdx + 1) % slashCandidates.size
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.DirectionUp -> {
+                            slashSelectedIdx = (slashSelectedIdx - 1 + slashCandidates.size) % slashCandidates.size
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.Enter, Key.NumPadEnter -> {
+                            val chosen = slashCandidates.getOrNull(slashSelectedIdx.coerceIn(0, slashCandidates.lastIndex))
+                            if (chosen != null) confirmSlashCommand(chosen)
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.Escape -> {
+                            slashDismissedAt = slashMatch?.first
+                            return@onPreviewKeyEvent true
+                        }
+                        else -> Unit
+                    }
+                }
+
+                if (ev.key == Key.Escape && showFindReplace) {
+                    showFindReplace = false
+                    return@onPreviewKeyEvent true
+                }
                 val mod = ev.isCtrlPressed || ev.isMetaPressed
                 if (!mod) return@onPreviewKeyEvent false
                 when (ev.key) {
+                    Key.Z if viewMode != FolioViewMode.PREVIEW -> {
+                        if (ev.isShiftPressed) performRedo() else performUndo()
+                    }
+                    Key.Y if viewMode != FolioViewMode.PREVIEW -> {
+                        performRedo()
+                    }
+                    Key.F -> {
+                        showFindReplace = !showFindReplace
+                        true
+                    }
+                    Key.B if viewMode != FolioViewMode.PREVIEW -> {
+                        wrapSelectionOrInsert("**", "**")
+                        true
+                    }
+                    Key.I if viewMode != FolioViewMode.PREVIEW -> {
+                        wrapSelectionOrInsert("*", "*")
+                        true
+                    }
+                    Key.U if viewMode != FolioViewMode.PREVIEW -> {
+                        wrapSelectionOrInsert("<u>", "</u>")
+                        true
+                    }
+                    Key.E if viewMode != FolioViewMode.PREVIEW -> {
+                        wrapSelectionOrInsert("`", "`")
+                        true
+                    }
+                    Key.H if ev.isShiftPressed && viewMode != FolioViewMode.PREVIEW -> {
+                        wrapSelectionOrInsert("==", "==")
+                        true
+                    }
+                    Key.X if ev.isShiftPressed && viewMode != FolioViewMode.PREVIEW -> {
+                        wrapSelectionOrInsert("~~", "~~")
+                        true
+                    }
+                    Key.T if ev.isShiftPressed && viewMode != FolioViewMode.PREVIEW -> {
+                        val (nextMd, nextPos) = toggleTaskPrefixAtCursor(markdown, globalCursorOffset)
+                        applyMarkdownAndSelection(nextMd, TextRange(nextPos))
+                        true
+                    }
+                    Key.One if viewMode != FolioViewMode.PREVIEW -> {
+                        val (nextMd, nextPos) = applyLineHeadingLevel(markdown, globalCursorOffset, 1)
+                        applyMarkdownAndSelection(nextMd, TextRange(nextPos))
+                        true
+                    }
+                    Key.Two if viewMode != FolioViewMode.PREVIEW -> {
+                        val (nextMd, nextPos) = applyLineHeadingLevel(markdown, globalCursorOffset, 2)
+                        applyMarkdownAndSelection(nextMd, TextRange(nextPos))
+                        true
+                    }
+                    Key.Three if viewMode != FolioViewMode.PREVIEW -> {
+                        val (nextMd, nextPos) = applyLineHeadingLevel(markdown, globalCursorOffset, 3)
+                        applyMarkdownAndSelection(nextMd, TextRange(nextPos))
+                        true
+                    }
                     Key.Equals, Key.Plus, Key.NumPadAdd -> {
                         zoomScale = (zoomScale + 0.1f).coerceIn(0.6f, 2.5f)
                         true
@@ -577,6 +987,7 @@ fun FolioEditor(
                 insertAtCursor("\n```graph\ntitle: 函数图像\nbounds: [-8, 5, 8, -5]\nelements:\n  - {type: slider, def: [[1, 3], [5, 3], [0.5, 2, 4]], att: {name: \"a\"}}\n  - {type: functiongraph, def: [\"f:a * Math.sin(x)\"], att: {name: \"a*sin(x)\"}}\n```\n")
             }
             CompactToolBtn("image", "图片", fg, onInsertImage)
+            CompactToolBtn("search", "查找", if (showFindReplace) accent else fgMuted) { showFindReplace = !showFindReplace }
             CompactToolBtn("file-down", "导出 PDF", fgMuted, onExportPdf)
             if (kotlin.math.abs(zoomScale - 1f) > 0.02f) {
                 Box(
@@ -591,6 +1002,113 @@ fun FolioEditor(
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(borderCol))
+
+        // In-Note Find & Replace Bar (Ctrl+F)
+        if (showFindReplace) {
+            val matchCount = remember(markdown, findQuery) {
+                if (findQuery.isEmpty()) 0
+                else {
+                    var count = 0
+                    var idx = markdown.indexOf(findQuery, 0, ignoreCase = true)
+                    while (idx != -1) {
+                        count++
+                        idx = markdown.indexOf(findQuery, idx + findQuery.length, ignoreCase = true)
+                    }
+                    count
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(surface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MochiLucideIcon(name = "search", size = 14.dp, tint = accent)
+                Box(
+                    modifier = Modifier
+                        .width(150.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(bg)
+                        .border(1.dp, borderCol, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    if (findQuery.isEmpty()) {
+                        BasicText("查找内容…", style = TextStyle(fontSize = 12.sp, color = fgMuted.copy(alpha = 0.6f)))
+                    }
+                    BasicTextField(
+                        value = findQuery,
+                        onValueChange = { findQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 12.sp, color = fg),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                BasicText(
+                    text = if (findQuery.isEmpty()) "" else "$matchCount 处匹配",
+                    style = TextStyle(fontSize = 11.sp, color = if (matchCount > 0) accent else fgMuted),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(140.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(bg)
+                        .border(1.dp, borderCol, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    if (replaceQuery.isEmpty()) {
+                        BasicText("替换为…", style = TextStyle(fontSize = 12.sp, color = fgMuted.copy(alpha = 0.6f)))
+                    }
+                    BasicTextField(
+                        value = replaceQuery,
+                        onValueChange = { replaceQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 12.sp, color = fg),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (matchCount > 0) accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable(enabled = matchCount > 0) {
+                            val idx = markdown.indexOf(findQuery, 0, ignoreCase = true)
+                            if (idx != -1) {
+                                val updated = markdown.substring(0, idx) + replaceQuery + markdown.substring(idx + findQuery.length)
+                                applyMarkdownAndSelection(updated, TextRange(idx + replaceQuery.length))
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    BasicText("替换", style = TextStyle(fontSize = 12.sp, color = if (matchCount > 0) accent else fgMuted))
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (matchCount > 0) accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable(enabled = matchCount > 0) {
+                            val updated = Regex(Regex.escape(findQuery), RegexOption.IGNORE_CASE).replace(markdown, Regex.escapeReplacement(replaceQuery))
+                            applyMarkdownAndSelection(updated, TextRange(globalCursorOffset.coerceAtMost(updated.length)))
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    BasicText("全部替换", style = TextStyle(fontSize = 12.sp, color = if (matchCount > 0) accent else fgMuted))
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { showFindReplace = false }
+                        .padding(4.dp),
+                ) {
+                    MochiLucideIcon(name = "x", size = 14.dp, tint = fgMuted)
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(borderCol))
+        }
 
         // [[ Wikilink Autocomplete Strip (appears automatically when typing `[[`)
         val wikiQuery = remember(markdown, globalCursorOffset) {
@@ -631,9 +1149,7 @@ fun FolioEditor(
                                 if (openIdx != -1) {
                                     val replacement = "[[${target.meta.title}]]"
                                     val updated = markdown.substring(0, openIdx) + replacement + markdown.substring(pos)
-                                    globalCursorOffset = openIdx + replacement.length
-                                    sourceTfv = TextFieldValue(updated, TextRange(globalCursorOffset))
-                                    onMarkdownChange(updated)
+                                    applyMarkdownAndSelection(updated, TextRange(openIdx + replacement.length))
                                 }
                             }
                             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -706,7 +1222,60 @@ fun FolioEditor(
             Box(Modifier.fillMaxWidth().height(1.dp).background(borderCol))
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        val folioContextMenuItems = remember(viewMode, folioUndoStack.size, folioRedoStack.size) {
+            listOf(
+                MochiItem(label = "复制选中", icon = { t -> MochiLucideIcon("copy", size = 14.dp, tint = t) }),
+                MochiItem(label = "粘贴", icon = { t -> MochiLucideIcon("clipboard-paste", size = 14.dp, tint = t) }),
+                MochiItem(label = "撤销 (Ctrl+Z)", divider = true, icon = { t -> MochiLucideIcon("undo-2", size = 14.dp, tint = t) }),
+                MochiItem(label = "重做 (Ctrl+Y)", icon = { t -> MochiLucideIcon("redo-2", size = 14.dp, tint = t) }),
+                MochiItem(label = "加粗 / 取消加粗 (Ctrl+B)", divider = true, icon = { t -> MochiLucideIcon("bold", size = 14.dp, tint = t) }),
+                MochiItem(label = "斜体 / 取消斜体 (Ctrl+I)", icon = { t -> MochiLucideIcon("italic", size = 14.dp, tint = t) }),
+                MochiItem(label = "下划线 (Ctrl+U)", icon = { t -> MochiLucideIcon("underline", size = 14.dp, tint = t) }),
+                MochiItem(label = "高亮 (Ctrl+Shift+H)", icon = { t -> MochiLucideIcon("highlighter", size = 14.dp, tint = t) }),
+                MochiItem(label = "行内代码 (Ctrl+E)", icon = { t -> MochiLucideIcon("code", size = 14.dp, tint = t) }),
+                MochiItem(label = "插入公式", divider = true, icon = { t -> MochiLucideIcon("sigma", size = 14.dp, tint = t) }),
+                MochiItem(label = "插入表格", icon = { t -> MochiLucideIcon("table", size = 14.dp, tint = t) }),
+                MochiItem(label = "插入图片", icon = { t -> MochiLucideIcon("image", size = 14.dp, tint = t) }),
+                MochiItem(label = "查找与替换 (Ctrl+F)", divider = true, icon = { t -> MochiLucideIcon("search", size = 14.dp, tint = t) }),
+                MochiItem(label = "导出 PDF", icon = { t -> MochiLucideIcon("file-down", size = 14.dp, tint = t) }),
+            )
+        }
+
+        EditorRightClickMenuHost(
+            items = folioContextMenuItems,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            onItemClick = { idx ->
+                when (idx) {
+                    0 -> {
+                        val sMin = minOf(globalSelection.start, globalSelection.end).coerceIn(0, markdown.length)
+                        val sMax = maxOf(globalSelection.start, globalSelection.end).coerceIn(0, markdown.length)
+                        val textToCopy = if (sMin < sMax) markdown.substring(sMin, sMax) else markdown
+                        PlatformBridge.copyTextToClipboard(textToCopy)
+                    }
+                    1 -> {
+                        val pastedImg = onPasteClipboardImage()
+                        if (pastedImg != null) {
+                            insertAtCursor("\n![剪贴板图片]($pastedImg)\n")
+                        } else {
+                            PlatformBridge.readTextFromClipboard()?.let { insertAtCursor(it) }
+                        }
+                    }
+                    2 -> performUndo()
+                    3 -> performRedo()
+                    4 -> wrapSelectionOrInsert("**", "**")
+                    5 -> wrapSelectionOrInsert("*", "*")
+                    6 -> wrapSelectionOrInsert("<u>", "</u>")
+                    7 -> wrapSelectionOrInsert("==", "==")
+                    8 -> wrapSelectionOrInsert("`", "`")
+                    9 -> wrapSelectionOrInsert("$", "$", "E = mc^2")
+                    10 -> insertAtCursor("\n| 列 1 | 列 2 |\n| --- | --- |\n| 值 A | 值 B |\n")
+                    11 -> onInsertImage()
+                    12 -> showFindReplace = !showFindReplace
+                    13 -> onExportPdf()
+                }
+            },
+        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             when (viewMode) {
                 FolioViewMode.LIVE -> {
                     ObsidianInlineFlowDocument(
@@ -722,7 +1291,11 @@ fun FolioEditor(
                         onResolveEmbedGrid = onResolveEmbedGrid,
                         onResolveEmbedCanvas = onResolveEmbedCanvas,
                         jumpToLineRequest = jumpToLineRequest,
-                        onCursorGlobalChange = { globalCursorOffset = it },
+                        globalSelection = globalSelection,
+                        selectionSyncToken = selectionSyncToken,
+                        onSelectionGlobalChange = { globalSelection = it },
+                        onCursorAnchorChange = { cursorAnchorInRoot = it },
+                        onBeforeTypingEdit = { pushUndoSnapshot(markdown, globalSelection, force = false) },
                         onMarkdownChange = onMarkdownChange,
                         onWikilinkClick = onWikilinkClick,
                         modifier = Modifier.fillMaxSize(),
@@ -755,12 +1328,15 @@ fun FolioEditor(
                 FolioViewMode.SOURCE -> {
                     PlainSourceEditor(
                         tfv = sourceTfv,
-                        onTfvChange = { next ->
+                        onTfvChange = { rawNext ->
+                            val next = applySmartAutoWrapIfNeeded(sourceTfv, rawNext) ?: rawNext
                             val changed = next.text != sourceTfv.text
+                            if (changed) pushUndoSnapshot(sourceTfv.text, sourceTfv.selection, force = false)
                             sourceTfv = next
-                            globalCursorOffset = next.selection.start
+                            globalSelection = next.selection
                             if (changed) onMarkdownChange(next.text)
                         },
+                        onCursorAnchorChange = { cursorAnchorInRoot = it },
                         jumpToLineRequest = jumpToLineRequest,
                         fg = fg,
                         fgMuted = fgMuted,
@@ -769,10 +1345,77 @@ fun FolioEditor(
                     )
                 }
             }
+
+            // Cursor-anchored Slash Command Menu Popup (Mochi-styled, Tab/Up/Down to select, Enter to confirm!)
+            if (showSlashPopup) {
+                val anchor = cursorAnchorInRoot
+                val popupOffset = if (anchor != null) {
+                    IntOffset(
+                        x = (anchor.x - editorOriginInRoot.x).roundToInt().coerceAtLeast(16),
+                        y = (anchor.y - editorOriginInRoot.y - 36f).roundToInt().coerceAtLeast(12),
+                    )
+                } else {
+                    IntOffset(36, 48)
+                }
+                Popup(
+                    alignment = Alignment.TopStart,
+                    offset = popupOffset,
+                    onDismissRequest = { slashDismissedAt = slashMatch?.first },
+                    properties = PopupProperties(focusable = false),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(236.dp)
+                            .shadow(10.dp, MochiTheme.shapes.medium)
+                            .clip(MochiTheme.shapes.medium)
+                            .background(palette.surfaceContainerHigh)
+                            .border(1.dp, borderCol, MochiTheme.shapes.medium)
+                            .padding(vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            BasicText("斜杠命令", style = MochiTheme.textStyles.labelSmall.copy(color = accent, fontWeight = FontWeight.SemiBold))
+                            BasicText("Tab 切换 / Enter 确认", style = MochiTheme.textStyles.labelSmall.copy(color = fgMuted))
+                        }
+                        Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(borderCol))
+                        slashCandidates.take(8).forEachIndexed { idx, cmd ->
+                            val selected = idx == slashSelectedIdx.coerceIn(0, slashCandidates.lastIndex)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    .clip(MochiTheme.shapes.small)
+                                    .background(if (selected) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .clickable { confirmSlashCommand(cmd) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MochiLucideIcon(name = cmd.icon, size = 14.dp, tint = if (selected) accent else fgMuted)
+                                BasicText(
+                                    text = cmd.label,
+                                    style = MochiTheme.textStyles.bodySmall.copy(
+                                        color = if (selected) accent else fg,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                BasicText("/${cmd.id}", style = MochiTheme.textStyles.labelSmall.copy(color = fgMuted))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         }
 
-        // Mobile Markdown Quick Keyboard Toolbar (compact screens only)
-        if (isCompactMobile && viewMode != FolioViewMode.PREVIEW) {
+        // Mobile Markdown Quick Keyboard Toolbar: only shown when the soft keyboard (IME) is open
+        // so when reading/scrolling without keyboard, document content renders 100% behind the bottom gesture pill!
+        val imeOpen = WindowInsets.ime.asPaddingValues().calculateBottomPadding() > 0.dp
+        if (isCompactMobile && viewMode != FolioViewMode.PREVIEW && imeOpen) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(borderCol))
             Row(
                 modifier = Modifier
@@ -783,23 +1426,37 @@ fun FolioEditor(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val quickKeys = listOf(
-                    "#" to "## ",
-                    "待办" to "\n- [ ] ",
-                    "B" to "**粗体**",
-                    "I" to "*斜体*",
-                    "$" to "\$x^2\$",
-                    "[[" to "[[",
-                    "`" to "`code`",
-                    "缩进" to "  ",
-                    "表格" to "\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+                val quickActions: List<Pair<String, () -> Unit>> = listOf(
+                    "/" to { insertAtCursor("/") },
+                    "#" to {
+                        val (nextMd, nextPos) = applyLineHeadingLevel(markdown, globalCursorOffset, 2)
+                        applyMarkdownAndSelection(nextMd, TextRange(nextPos))
+                    },
+                    "待办" to {
+                        val (nextMd, nextPos) = toggleTaskPrefixAtCursor(markdown, globalCursorOffset)
+                        applyMarkdownAndSelection(nextMd, TextRange(nextPos))
+                    },
+                    "B" to { wrapSelectionOrInsert("**", "**") },
+                    "I" to { wrapSelectionOrInsert("*", "*") },
+                    "U" to { wrapSelectionOrInsert("<u>", "</u>") },
+                    "==" to { wrapSelectionOrInsert("==", "==") },
+                    "~~" to { wrapSelectionOrInsert("~~", "~~") },
+                    "$" to { wrapSelectionOrInsert("$", "$") },
+                    "[[" to { wrapSelectionOrInsert("[[", "]]") },
+                    "`" to { wrapSelectionOrInsert("`", "`") },
+                    "()" to { wrapSelectionOrInsert("(", ")") },
+                    "缩进" to {
+                        val next = applyTabIndent(TextFieldValue(markdown, globalSelection), unindent = false)
+                        applyMarkdownAndSelection(next.text, next.selection)
+                    },
+                    "表格" to { insertAtCursor("\n| A | B |\n| --- | --- |\n| 1 | 2 |\n") },
                 )
-                quickKeys.forEach { (lbl, snippet) ->
+                quickActions.forEach { (lbl, action) ->
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(palette.surfaceContainerHigh)
-                            .clickable { insertAtCursor(snippet) }
+                            .clickable(onClick = action)
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
                         BasicText(lbl, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = fg))
@@ -849,7 +1506,11 @@ private fun ObsidianInlineFlowDocument(
     onResolveEmbedGrid: (String) -> GridDocument?,
     onResolveEmbedCanvas: (String) -> ExcalidrawDocument?,
     jumpToLineRequest: Pair<Int, Long>?,
-    onCursorGlobalChange: (Int) -> Unit,
+    globalSelection: TextRange,
+    selectionSyncToken: Long,
+    onSelectionGlobalChange: (TextRange) -> Unit,
+    onCursorAnchorChange: (Offset) -> Unit,
+    onBeforeTypingEdit: () -> Unit,
     onMarkdownChange: (String) -> Unit,
     onWikilinkClick: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -903,16 +1564,17 @@ private fun ObsidianInlineFlowDocument(
         scroll.animateScrollTo((scroll.maxValue * frac).roundToInt())
     }
 
+    val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(
         modifier = modifier.verticalScroll(scroll),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 820.dp)
+                .widthIn(max = (820f * zoomScale.coerceAtLeast(1f)).dp)
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 24.dp + navBottomPad),
+            verticalArrangement = Arrangement.spacedBy((10f * zoomScale).dp),
         ) {
             segments.forEachIndexed { segIdx, seg ->
                 val segStartChar = lineStarts.getOrElse(seg.startLine) { 0 }
@@ -920,25 +1582,72 @@ private fun ObsidianInlineFlowDocument(
 
                 when (seg) {
                     is DocSegment.TextFlow -> {
+                        val isEditingText = activeSegIdx == segIdx
+                        if (!isEditingText && seg.raw.isNotBlank()) {
+                            // 100% IDENTICAL to Reading Mode: real JLaTeXMath inline images, MochiCheckbox, links, typography!
+                            val flowBlocks = remember(seg.raw) { ObsidianMarkdownParser.parseBlocks(seg.raw) }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { moveFocusToSegment(segIdx, placeAtEnd = false) },
+                                verticalArrangement = Arrangement.spacedBy((10f * zoomScale).dp),
+                            ) {
+                                flowBlocks.forEach { block ->
+                                    RenderFolioBlock(
+                                        block = block,
+                                        markdown = markdown,
+                                        lineOffset = seg.startLine,
+                                        cas = cas,
+                                        isDark = isDark,
+                                        contentFontFamily = contentFontFamily,
+                                        zoomScale = zoomScale,
+                                        allNotes = allNotes,
+                                        onResolveEmbedGrid = onResolveEmbedGrid,
+                                        onResolveEmbedCanvas = onResolveEmbedCanvas,
+                                        onMarkdownChange = onMarkdownChange,
+                                        onWikilinkClick = onWikilinkClick,
+                                        fg = fg,
+                                        fgMuted = fgMuted,
+                                        accent = accent,
+                                        codeBg = codeBg,
+                                        surface = surface,
+                                        borderCol = borderCol,
+                                        calloutContainerBg = palette.primaryContainer,
+                                    )
+                                }
+                            }
+                        } else {
                         var tfv by remember(noteId, segIdx) { mutableStateOf(TextFieldValue(seg.raw)) }
+                        var hadFocus by remember(noteId, segIdx) { mutableStateOf(false) }
                         var textLayout by remember(noteId, segIdx) { mutableStateOf<TextLayoutResult?>(null) }
+                        var fieldPosInRoot by remember(noteId, segIdx) { mutableStateOf(Offset.Zero) }
                         val bringIntoView = remember(noteId, segIdx) { BringIntoViewRequester() }
                         if (tfv.text != seg.raw) {
-                            val c = tfv.selection.start.coerceIn(0, seg.raw.length)
-                            tfv = TextFieldValue(seg.raw, TextRange(c))
+                            val localS = (globalSelection.start - segStartChar).coerceIn(0, seg.raw.length)
+                            val localE = (globalSelection.end - segStartChar).coerceIn(0, seg.raw.length)
+                            tfv = TextFieldValue(seg.raw, TextRange(localS, localE))
+                        }
+                        LaunchedEffect(selectionSyncToken) {
+                            if (activeSegIdx == segIdx && selectionSyncToken > 0L) {
+                                val localS = (globalSelection.start - segStartChar).coerceIn(0, tfv.text.length)
+                                val localE = (globalSelection.end - segStartChar).coerceIn(0, tfv.text.length)
+                                if (tfv.selection.start != localS || tfv.selection.end != localE) {
+                                    tfv = tfv.copy(selection = TextRange(localS, localE))
+                                }
+                            }
                         }
                         LaunchedEffect(focusHandoff) {
                             val req = focusHandoff
                             if (req != null && req.first == segIdx) {
                                 val pos = if (req.second) tfv.text.length else 0
                                 tfv = tfv.copy(selection = TextRange(pos))
-                                onCursorGlobalChange(segStartChar + pos)
+                                onSelectionGlobalChange(TextRange(segStartChar + pos))
                                 withFrameNanos { }
                                 runCatching { bringIntoView.bringIntoView() }
                                 runCatching { requester.requestFocus() }
                             }
                         }
-                        val transformation = remember(tfv.selection, activeSegIdx == segIdx, fg, fgMuted, accent, codeBg) {
+                        val transformation = remember(tfv.selection, activeSegIdx == segIdx, fg, fgMuted, accent, codeBg, zoomScale) {
                             val effSel = if (activeSegIdx == segIdx) tfv.selection else null
                             LivePreviewVisualTransformation(
                                 selection = effSel,
@@ -947,15 +1656,30 @@ private fun ObsidianInlineFlowDocument(
                                 accentColor = accent,
                                 codeBgColor = codeBg,
                                 mathColor = mathColor,
+                                zoomScale = zoomScale,
                             )
+                        }
+                        LaunchedEffect(tfv.selection, textLayout, fieldPosInRoot, activeSegIdx) {
+                            val layout = textLayout
+                            if (activeSegIdx == segIdx && layout != null && layout.layoutInput.text.isNotEmpty()) {
+                                val maxT = layout.layoutInput.text.length
+                                val tPos = transformation.lastOffsetMapping
+                                    .originalToTransformed(tfv.selection.end.coerceIn(0, tfv.text.length))
+                                    .coerceIn(0, maxT)
+                                runCatching {
+                                    val rect = layout.getCursorRect(tPos)
+                                    onCursorAnchorChange(fieldPosInRoot + Offset(rect.left, rect.bottom))
+                                }
+                            }
                         }
                         BasicTextField(
                             value = tfv,
                             onValueChange = { rawNext ->
-                                val next = applySmartEnterIfNeeded(tfv.text, rawNext)
+                                val next = applySmartAutoWrapIfNeeded(tfv, rawNext) ?: applySmartEnterIfNeeded(tfv.text, rawNext)
                                 val changed = next.text != tfv.text
+                                if (changed) onBeforeTypingEdit()
                                 tfv = next
-                                onCursorGlobalChange(segStartChar + next.selection.start)
+                                onSelectionGlobalChange(TextRange(segStartChar + next.selection.start, segStartChar + next.selection.end))
                                 if (changed) {
                                     onMarkdownChange(replaceLineRange(markdown, seg.startLine, seg.endLine, next.text))
                                 }
@@ -966,6 +1690,7 @@ private fun ObsidianInlineFlowDocument(
                             cursorBrush = SolidColor(accent),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned { coords -> fieldPosInRoot = coords.positionInRoot() }
                                 .bringIntoViewRequester(bringIntoView)
                                 .focusRequester(requester)
                                 .pointerInput(noteId, segIdx, seg.raw) {
@@ -1003,12 +1728,30 @@ private fun ObsidianInlineFlowDocument(
                                 }
                                 .onFocusChanged { f ->
                                     if (f.isFocused) {
+                                        hadFocus = true
                                         activeSegIdx = segIdx
-                                        onCursorGlobalChange(segStartChar + tfv.selection.start)
+                                        onSelectionGlobalChange(TextRange(segStartChar + tfv.selection.start, segStartChar + tfv.selection.end))
+                                    } else if (hadFocus && activeSegIdx == segIdx) {
+                                        activeSegIdx = null
                                     }
                                 }
                                 .onPreviewKeyEvent { ev ->
-                                    if (ev.type != KeyEventType.KeyDown || ev.isShiftPressed) return@onPreviewKeyEvent false
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    if (ev.key == Key.Tab) {
+                                        val next = applyTabIndent(tfv, unindent = ev.isShiftPressed)
+                                        val changed = next.text != tfv.text
+                                        tfv = next
+                                        onSelectionGlobalChange(TextRange(segStartChar + next.selection.start, segStartChar + next.selection.end))
+                                        if (changed) {
+                                            onMarkdownChange(replaceLineRange(markdown, seg.startLine, seg.endLine, next.text))
+                                        }
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    if (ev.isShiftPressed) return@onPreviewKeyEvent false
+                                    if (ev.key == Key.Escape) {
+                                        activeSegIdx = null
+                                        return@onPreviewKeyEvent true
+                                    }
                                     val sel = tfv.selection.start.coerceIn(0, tfv.text.length)
                                     val layout = textLayout
                                     val mapping = transformation.lastOffsetMapping
@@ -1023,7 +1766,7 @@ private fun ObsidianInlineFlowDocument(
                                                         moveFocusToSegment(segIdx + 1, placeAtEnd = false)
                                                     } else if (sel < tfv.text.length) {
                                                         tfv = tfv.copy(selection = TextRange(tfv.text.length))
-                                                        onCursorGlobalChange(segStartChar + tfv.text.length)
+                                                        onSelectionGlobalChange(TextRange(segStartChar + tfv.text.length))
                                                     }
                                                     true
                                                 } else {
@@ -1039,7 +1782,7 @@ private fun ObsidianInlineFlowDocument(
                                                         moveFocusToSegment(segIdx + 1, placeAtEnd = false)
                                                     } else {
                                                         tfv = tfv.copy(selection = TextRange(nextOrig))
-                                                        onCursorGlobalChange(segStartChar + nextOrig)
+                                                        onSelectionGlobalChange(TextRange(segStartChar + nextOrig))
                                                     }
                                                     true
                                                 }
@@ -1061,7 +1804,7 @@ private fun ObsidianInlineFlowDocument(
                                                         moveFocusToSegment(segIdx - 1, placeAtEnd = true)
                                                     } else if (sel > 0) {
                                                         tfv = tfv.copy(selection = TextRange(0))
-                                                        onCursorGlobalChange(segStartChar)
+                                                        onSelectionGlobalChange(TextRange(segStartChar))
                                                     }
                                                     true
                                                 } else {
@@ -1077,7 +1820,7 @@ private fun ObsidianInlineFlowDocument(
                                                         moveFocusToSegment(segIdx - 1, placeAtEnd = true)
                                                     } else {
                                                         tfv = tfv.copy(selection = TextRange(prevOrig))
-                                                        onCursorGlobalChange(segStartChar + prevOrig)
+                                                        onSelectionGlobalChange(TextRange(segStartChar + prevOrig))
                                                     }
                                                     true
                                                 }
@@ -1097,6 +1840,7 @@ private fun ObsidianInlineFlowDocument(
                                     }
                                 },
                         )
+                        }
                     }
 
                     else -> {
@@ -1115,7 +1859,7 @@ private fun ObsidianInlineFlowDocument(
                                 if (req != null && req.first == segIdx) {
                                     val pos = if (req.second) tfv.text.length else 0
                                     tfv = tfv.copy(selection = TextRange(pos))
-                                    onCursorGlobalChange(segStartChar + pos)
+                                    onSelectionGlobalChange(TextRange(segStartChar + pos))
                                 }
                             }
                             LaunchedEffect(isEditing) {
@@ -1139,7 +1883,7 @@ private fun ObsidianInlineFlowDocument(
                                     onValueChange = { next ->
                                         val changed = next.text != tfv.text
                                         tfv = next
-                                        onCursorGlobalChange(segStartChar + next.selection.start)
+                                        onSelectionGlobalChange(TextRange(segStartChar + next.selection.start, segStartChar + next.selection.end))
                                         if (changed) onMarkdownChange(replaceLineRange(markdown, seg.startLine, seg.endLine, next.text))
                                     },
                                     onTextLayout = { textLayout = it },
@@ -1224,6 +1968,32 @@ private fun ObsidianInlineFlowDocument(
                                     onOpenNote = { onWikilinkClick(seg.targetTitle) },
                                     onEditRaw = { moveFocusToSegment(segIdx, false) },
                                 )
+                                is DocSegment.QuoteEmbed -> Box(Modifier.fillMaxWidth().clickable { moveFocusToSegment(segIdx, false) }) {
+                                    RenderFolioBlock(
+                                        block = MarkdownBlock.Quote(seg.body, seg.startLine),
+                                        markdown = markdown,
+                                        lineOffset = 0,
+                                        cas = cas,
+                                        isDark = isDark,
+                                        contentFontFamily = contentFontFamily,
+                                        zoomScale = zoomScale,
+                                        allNotes = allNotes,
+                                        onResolveEmbedGrid = onResolveEmbedGrid,
+                                        onResolveEmbedCanvas = onResolveEmbedCanvas,
+                                        onMarkdownChange = onMarkdownChange,
+                                        onWikilinkClick = onWikilinkClick,
+                                        fg = fg,
+                                        fgMuted = fgMuted,
+                                        accent = accent,
+                                        codeBg = codeBg,
+                                        surface = surface,
+                                        borderCol = borderCol,
+                                        calloutContainerBg = palette.primaryContainer,
+                                    )
+                                }
+                                is DocSegment.DividerEmbed -> Box(Modifier.fillMaxWidth().clickable { moveFocusToSegment(segIdx, false) }) {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(borderCol))
+                                }
                                 is DocSegment.TextFlow -> Unit
                             }
                         }
@@ -1312,6 +2082,7 @@ private fun FolioBacklinksFooter(
 private fun PlainSourceEditor(
     tfv: TextFieldValue,
     onTfvChange: (TextFieldValue) -> Unit,
+    onCursorAnchorChange: (Offset) -> Unit = {},
     jumpToLineRequest: Pair<Int, Long>?,
     fg: Color,
     fgMuted: Color,
@@ -1333,6 +2104,18 @@ private fun PlainSourceEditor(
         offsets
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var fieldPosInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(tfv.selection, textLayout, fieldPosInRoot) {
+        val layout = textLayout
+        if (layout != null && layout.layoutInput.text.isNotEmpty()) {
+            val pos = tfv.selection.end.coerceIn(0, layout.layoutInput.text.length)
+            runCatching {
+                val rect = layout.getCursorRect(pos)
+                onCursorAnchorChange(fieldPosInRoot + Offset(rect.left, rect.bottom))
+            }
+        }
+    }
 
     LaunchedEffect(jumpToLineRequest) {
         val targetLine = jumpToLineRequest?.first ?: return@LaunchedEffect
@@ -1381,7 +2164,15 @@ private fun PlainSourceEditor(
                 onTextLayout = { textLayout = it },
                 textStyle = codeStyle,
                 cursorBrush = SolidColor(accent),
-                modifier = Modifier.widthIn(min = 640.dp),
+                modifier = Modifier
+                    .widthIn(min = 640.dp)
+                    .onGloballyPositioned { coords -> fieldPosInRoot = coords.positionInRoot() }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab) {
+                            onTfvChange(applyTabIndent(tfv, unindent = ev.isShiftPressed))
+                            true
+                        } else false
+                    },
             )
         }
     }
@@ -1455,116 +2246,38 @@ private fun RenderedDocumentPane(
             },
         contentAlignment = Alignment.TopCenter,
     ) {
+        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = listState,
+            contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 24.dp + navBottomPad),
             modifier = Modifier
                 .widthIn(max = (820f * zoomScale.coerceAtLeast(1f)).dp)
                 .fillMaxSize()
-                .graphicsLayer { translationX = panX }
-                .padding(horizontal = 32.dp, vertical = 24.dp),
+                .graphicsLayer { translationX = panX },
             verticalArrangement = Arrangement.spacedBy((10f * zoomScale).dp),
         ) {
             itemsIndexed(blocks, key = { idx, b -> "${b.lineIndex}-$idx-${b::class.simpleName}" }) { _, block ->
-                when (block) {
-                    is MarkdownBlock.Heading -> {
-                        val base = when (block.level) { 1 -> 26f; 2 -> 21f; 3 -> 18f; else -> 16f }
-                        val size = (base * zoomScale).sp
-                        RichInlineText(
-                            raw = block.text,
-                            style = TextStyle(fontSize = size, fontWeight = FontWeight.Bold, color = fg, lineHeight = size * 1.4f, fontFamily = contentFontFamily),
-                            accentColor = accent,
-                            codeBg = codeBg,
-                            fg = fg,
-                            onWikilinkClick = onWikilinkClick,
-                        )
-                    }
-                    is MarkdownBlock.Paragraph -> {
-                        val embedMatch = Regex("^!\\[\\[([^\\]]+)\\]\\]$").matchEntire(block.text.trim())
-                        if (embedMatch != null) {
-                            val title = embedMatch.groupValues[1].substringBefore("|").substringBefore("#").trim()
-                            EmbeddedNoteCard(
-                                targetTitle = title,
-                                allNotes = allNotes,
-                                onResolveEmbedGrid = onResolveEmbedGrid,
-                                onResolveEmbedCanvas = onResolveEmbedCanvas,
-                                fg = fg,
-                                fgMuted = fgMuted,
-                                accent = accent,
-                                surface = surface,
-                                codeBg = codeBg,
-                                borderCol = borderCol,
-                                onOpenNote = { onWikilinkClick(title) },
-                                onEditRaw = null,
-                            )
-                        } else {
-                            RichInlineText(
-                                raw = block.text,
-                                style = TextStyle(fontSize = (15f * zoomScale).sp, lineHeight = (27f * zoomScale).sp, color = fg, fontFamily = contentFontFamily),
-                                accentColor = accent,
-                                codeBg = codeBg,
-                                fg = fg,
-                                onWikilinkClick = onWikilinkClick,
-                            )
-                        }
-                    }
-                    is MarkdownBlock.TaskItem -> {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MochiCheckbox(
-                                checked = block.checked,
-                                onCheckedChange = { onMarkdownChange(ObsidianMarkdownParser.toggleTaskAtLine(markdown, block.lineIndex)) },
-                            )
-                            RichInlineText(
-                                raw = block.text,
-                                style = TextStyle(
-                                    fontSize = (15f * zoomScale).sp,
-                                    lineHeight = (25f * zoomScale).sp,
-                                    color = if (block.checked) fgMuted else fg,
-                                    textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None,
-                                    fontFamily = contentFontFamily,
-                                ),
-                                accentColor = accent,
-                                codeBg = codeBg,
-                                fg = if (block.checked) fgMuted else fg,
-                                onWikilinkClick = onWikilinkClick,
-                            )
-                        }
-                    }
-                    is MarkdownBlock.BulletItem -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BasicText(block.ordinal?.let { "$it." } ?: "•", style = TextStyle(fontSize = (15f * zoomScale).sp, color = accent, fontWeight = FontWeight.Bold))
-                            RichInlineText(
-                                raw = block.text,
-                                style = TextStyle(fontSize = (15f * zoomScale).sp, lineHeight = (25f * zoomScale).sp, color = fg, fontFamily = contentFontFamily),
-                                accentColor = accent,
-                                codeBg = codeBg,
-                                fg = fg,
-                                onWikilinkClick = onWikilinkClick,
-                            )
-                        }
-                    }
-                    is MarkdownBlock.Quote -> {
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(surface).padding(12.dp)) {
-                            Box(Modifier.width(3.dp).height(20.dp).background(accent))
-                            Spacer(Modifier.width(10.dp))
-                            RichInlineText(
-                                raw = block.text,
-                                style = TextStyle(fontSize = 14.sp, color = fgMuted, fontStyle = FontStyle.Italic, fontFamily = contentFontFamily),
-                                accentColor = accent,
-                                codeBg = codeBg,
-                                fg = fgMuted,
-                                onWikilinkClick = onWikilinkClick,
-                            )
-                        }
-                    }
-                    is MarkdownBlock.Callout -> FolioCalloutCard(block.kind, block.title, block.body, fg, accent, codeBg, palette.primaryContainer, contentFontFamily, onWikilinkClick)
-                    is MarkdownBlock.CodeBlock -> FolioCodeCard(block.language, block.code, fg, fgMuted, codeBg)
-                    is MarkdownBlock.LatexBlock -> LatexBlockView(block.expression, fg, isDark, surface, borderCol)
-                    is MarkdownBlock.MermaidDiagram -> MermaidDiagramView(block.source, isDark, accent)
-                    is MarkdownBlock.FunctionGraph -> FunctionGraphView(block.source, isDark, accent)
-                    is MarkdownBlock.Table -> FolioTableCard(block.headers, block.rows, fg, accent, codeBg, borderCol, contentFontFamily, onWikilinkClick)
-                    is MarkdownBlock.ImageEmbed -> FolioImageEmbedView(block.alt, block.target, block.blobSha256, cas, fgMuted, surface, borderCol)
-                    is MarkdownBlock.Divider -> Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(borderCol))
-                }
+                RenderFolioBlock(
+                    block = block,
+                    markdown = markdown,
+                    lineOffset = 0,
+                    cas = cas,
+                    isDark = isDark,
+                    contentFontFamily = contentFontFamily,
+                    zoomScale = zoomScale,
+                    allNotes = allNotes,
+                    onResolveEmbedGrid = onResolveEmbedGrid,
+                    onResolveEmbedCanvas = onResolveEmbedCanvas,
+                    onMarkdownChange = onMarkdownChange,
+                    onWikilinkClick = onWikilinkClick,
+                    fg = fg,
+                    fgMuted = fgMuted,
+                    accent = accent,
+                    codeBg = codeBg,
+                    surface = surface,
+                    borderCol = borderCol,
+                    calloutContainerBg = palette.primaryContainer,
+                )
             }
             if (backlinks.isNotEmpty()) {
                 item(key = "folio-backlinks-footer") {
@@ -1580,6 +2293,136 @@ private fun RenderedDocumentPane(
                 }
             }
         }
+    }
+}
+
+/**
+ * Single source of truth for rendering EVERY Markdown block identically across BOTH
+ * Live Preview (`流式编辑`) and Reading Mode (`阅读模式`).
+ */
+@Composable
+private fun RenderFolioBlock(
+    block: MarkdownBlock,
+    markdown: String,
+    lineOffset: Int,
+    cas: ContentAddressedStore,
+    isDark: Boolean,
+    contentFontFamily: FontFamily,
+    zoomScale: Float,
+    allNotes: List<NoteSummary>,
+    onResolveEmbedGrid: (String) -> GridDocument?,
+    onResolveEmbedCanvas: (String) -> ExcalidrawDocument?,
+    onMarkdownChange: (String) -> Unit,
+    onWikilinkClick: (String) -> Unit,
+    fg: Color,
+    fgMuted: Color,
+    accent: Color,
+    codeBg: Color,
+    surface: Color,
+    borderCol: Color,
+    calloutContainerBg: Color,
+) {
+    when (block) {
+        is MarkdownBlock.Heading -> {
+            val base = when (block.level) { 1 -> 26f; 2 -> 21f; 3 -> 18f; else -> 16f }
+            val size = (base * zoomScale).sp
+            RichInlineText(
+                raw = block.text,
+                style = TextStyle(fontSize = size, fontWeight = FontWeight.Bold, color = fg, lineHeight = size * 1.4f, fontFamily = contentFontFamily),
+                accentColor = accent,
+                codeBg = codeBg,
+                fg = fg,
+                onWikilinkClick = onWikilinkClick,
+            )
+        }
+        is MarkdownBlock.Paragraph -> {
+            val embedMatch = Regex("^!\\[\\[([^\\]]+)\\]\\]$").matchEntire(block.text.trim())
+            if (embedMatch != null) {
+                val title = embedMatch.groupValues[1].substringBefore("|").substringBefore("#").trim()
+                EmbeddedNoteCard(
+                    targetTitle = title,
+                    allNotes = allNotes,
+                    onResolveEmbedGrid = onResolveEmbedGrid,
+                    onResolveEmbedCanvas = onResolveEmbedCanvas,
+                    fg = fg,
+                    fgMuted = fgMuted,
+                    accent = accent,
+                    surface = surface,
+                    codeBg = codeBg,
+                    borderCol = borderCol,
+                    onOpenNote = { onWikilinkClick(title) },
+                    onEditRaw = null,
+                )
+            } else {
+                RichInlineText(
+                    raw = block.text,
+                    style = TextStyle(fontSize = (15f * zoomScale).sp, lineHeight = (27f * zoomScale).sp, color = fg, fontFamily = contentFontFamily),
+                    accentColor = accent,
+                    codeBg = codeBg,
+                    fg = fg,
+                    onWikilinkClick = onWikilinkClick,
+                )
+            }
+        }
+        is MarkdownBlock.TaskItem -> {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MochiCheckbox(
+                    checked = block.checked,
+                    onCheckedChange = {
+                        onMarkdownChange(ObsidianMarkdownParser.toggleTaskAtLine(markdown, lineOffset + block.lineIndex))
+                    },
+                )
+                RichInlineText(
+                    raw = block.text,
+                    style = TextStyle(
+                        fontSize = (15f * zoomScale).sp,
+                        lineHeight = (25f * zoomScale).sp,
+                        color = if (block.checked) fgMuted else fg,
+                        textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None,
+                        fontFamily = contentFontFamily,
+                    ),
+                    accentColor = accent,
+                    codeBg = codeBg,
+                    fg = if (block.checked) fgMuted else fg,
+                    onWikilinkClick = onWikilinkClick,
+                )
+            }
+        }
+        is MarkdownBlock.BulletItem -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BasicText(block.ordinal?.let { "$it." } ?: "•", style = TextStyle(fontSize = (15f * zoomScale).sp, color = accent, fontWeight = FontWeight.Bold))
+                RichInlineText(
+                    raw = block.text,
+                    style = TextStyle(fontSize = (15f * zoomScale).sp, lineHeight = (25f * zoomScale).sp, color = fg, fontFamily = contentFontFamily),
+                    accentColor = accent,
+                    codeBg = codeBg,
+                    fg = fg,
+                    onWikilinkClick = onWikilinkClick,
+                )
+            }
+        }
+        is MarkdownBlock.Quote -> {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(surface).padding(12.dp)) {
+                Box(Modifier.width(3.dp).height(20.dp).background(accent))
+                Spacer(Modifier.width(10.dp))
+                RichInlineText(
+                    raw = block.text,
+                    style = TextStyle(fontSize = (14f * zoomScale).sp, color = fgMuted, fontStyle = FontStyle.Italic, fontFamily = contentFontFamily),
+                    accentColor = accent,
+                    codeBg = codeBg,
+                    fg = fgMuted,
+                    onWikilinkClick = onWikilinkClick,
+                )
+            }
+        }
+        is MarkdownBlock.Callout -> FolioCalloutCard(block.kind, block.title, block.body, fg, accent, codeBg, calloutContainerBg, contentFontFamily, onWikilinkClick)
+        is MarkdownBlock.CodeBlock -> FolioCodeCard(block.language, block.code, fg, fgMuted, codeBg)
+        is MarkdownBlock.LatexBlock -> LatexBlockView(block.expression, fg, isDark, surface, borderCol)
+        is MarkdownBlock.MermaidDiagram -> MermaidDiagramView(block.source, isDark, accent)
+        is MarkdownBlock.FunctionGraph -> FunctionGraphView(block.source, isDark, accent)
+        is MarkdownBlock.Table -> FolioTableCard(block.headers, block.rows, fg, accent, codeBg, borderCol, contentFontFamily, onWikilinkClick)
+        is MarkdownBlock.ImageEmbed -> FolioImageEmbedView(block.alt, block.target, block.blobSha256, cas, fgMuted, surface, borderCol)
+        is MarkdownBlock.Divider -> Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(borderCol))
     }
 }
 
@@ -1710,7 +2553,7 @@ internal fun LatexBlockView(
                 bitmap = bmp,
                 contentDescription = expression,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.height((bmp.height / 1.4f).coerceIn(28f, 96f).dp),
+                modifier = Modifier.height((bmp.height / 2.0f).coerceIn(28f, 120f).dp),
             )
         } else {
             BasicText(
@@ -1885,11 +2728,11 @@ internal fun RichInlineText(
                 }
                 token.startsWith("$") && token.endsWith("$") -> {
                     val expr = token.removeSurrounding("$").trim()
-                    val bmp = PlatformBridge.renderLatex(expr, fontSizePx = 19f, colorArgb = argb)
+                    val bmp = PlatformBridge.renderLatex(expr, fontSizePx = 18f, colorArgb = argb)
                     if (bmp != null) {
                         val id = "math_${mathIdx++}"
-                        val widthSp = (bmp.width * 0.72f).coerceIn(18f, 360f).sp
-                        val heightSp = (bmp.height * 0.72f).coerceIn(18f, 44f).sp
+                        val widthSp = (bmp.width * 0.52f).coerceIn(16f, 360f).sp
+                        val heightSp = (bmp.height * 0.52f).coerceIn(16f, 44f).sp
                         inlineMap[id] = InlineTextContent(
                             Placeholder(width = widthSp, height = heightSp, placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter)
                         ) {

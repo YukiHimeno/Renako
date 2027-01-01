@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -39,6 +40,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -53,6 +56,14 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,11 +83,13 @@ import kotlinx.coroutines.withContext
 import renako.core.canvas.ExcalidrawDocument
 import renako.core.canvas.ExcalidrawElement
 import renako.core.cas.ContentAddressedStore
+import renako.ui.components.EditorRightClickMenuHost
 import renako.ui.platform.PlatformBridge
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogTextField
+import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiTooltip
 import ui.feice.mochi.icons.MochiLucideIcon
@@ -92,18 +105,18 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-private enum class ExcaliTool(val icon: String, val shortLabel: String) {
-    SELECT("mouse-pointer-2", "选择"),
-    PAN("hand", "抓手"),
-    RECT("square", "矩形"),
-    DIAMOND("diamond", "菱形"),
-    ELLIPSE("circle", "椭圆"),
-    ARROW("arrow-up-right", "箭头"),
-    PEN("pencil", "画笔"),
-    HIGHLIGHTER("highlighter", "荧光笔"),
-    TEXT("type", "文字"),
-    ERASER("eraser", "整笔橡皮"),
-    PIXEL_ERASER("circle-dashed", "像素橡皮"),
+private enum class ExcaliTool(val icon: String, val shortLabel: String, val shortcutHint: String) {
+    SELECT("mouse-pointer-2", "选择", "V"),
+    PAN("hand", "抓手", "H"),
+    RECT("square", "矩形", "R"),
+    DIAMOND("diamond", "菱形", "D"),
+    ELLIPSE("circle", "椭圆", "O"),
+    ARROW("arrow-up-right", "箭头", "A"),
+    PEN("pencil", "画笔", "P"),
+    HIGHLIGHTER("highlighter", "荧光笔", "M"),
+    TEXT("type", "文字", "T"),
+    ERASER("eraser", "整笔橡皮", "E"),
+    PIXEL_ERASER("circle-dashed", "像素橡皮", "X"),
 }
 
 private val excaliPalette = listOf(
@@ -282,11 +295,127 @@ fun CanvasEditor(
     }
 
     var showStrokePopover by remember(noteId) { mutableStateOf(false) }
+    val canvasFocusRequester = remember(noteId) { FocusRequester() }
+    LaunchedEffect(noteId) { runCatching { canvasFocusRequester.requestFocus() } }
 
     // Memoized variable-width ink Path cache: elId -> (pointsCount * 31 + strokeBits, Path)
     val inkPathCache = remember(noteId) { HashMap<String, Pair<Int, Path>>() }
 
-    Column(modifier = modifier.fillMaxSize().background(canvasBg)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(canvasBg)
+            .focusRequester(canvasFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown || pendingTextWorldPos != null) return@onPreviewKeyEvent false
+                val mod = ev.isCtrlPressed || ev.isMetaPressed
+                if (mod) {
+                    return@onPreviewKeyEvent when (ev.key) {
+                        Key.Z -> {
+                            if (ev.isShiftPressed) {
+                                if (redoStack.isNotEmpty()) {
+                                    undoStack.add(document)
+                                    onDocumentChange(redoStack.removeAt(redoStack.lastIndex))
+                                }
+                            } else {
+                                if (undoStack.isNotEmpty()) {
+                                    redoStack.add(document)
+                                    onDocumentChange(undoStack.removeAt(undoStack.lastIndex))
+                                }
+                            }
+                            true
+                        }
+                        Key.Y -> {
+                            if (redoStack.isNotEmpty()) {
+                                undoStack.add(document)
+                                onDocumentChange(redoStack.removeAt(redoStack.lastIndex))
+                            }
+                            true
+                        }
+                        Key.A -> {
+                            selectedIds = document.elements.filterNot { it.isDeleted }.map { it.id }.toSet()
+                            activeTool = ExcaliTool.SELECT
+                            true
+                        }
+                        Key.D -> {
+                            if (selectedIds.isNotEmpty()) {
+                                val clones = document.elements
+                                    .filter { !it.isDeleted && it.id in selectedIds }
+                                    .map { el ->
+                                        el.copy(
+                                            id = "dup-${UUID.randomUUID().toString().take(8)}",
+                                            x = el.x + 24.0,
+                                            y = el.y + 24.0,
+                                            seed = Random.nextInt(1, 999999),
+                                        )
+                                    }
+                                if (clones.isNotEmpty()) {
+                                    commitDoc(document.copy(elements = document.elements + clones))
+                                    selectedIds = clones.map { it.id }.toSet()
+                                }
+                            }
+                            true
+                        }
+                        Key.Equals, Key.Plus, Key.NumPadAdd -> {
+                            zoom = (zoom * 1.15f).coerceAtMost(4f)
+                            true
+                        }
+                        Key.Minus, Key.NumPadSubtract -> {
+                            zoom = (zoom / 1.15f).coerceAtLeast(0.25f)
+                            true
+                        }
+                        Key.Zero, Key.NumPad0 -> {
+                            zoom = 1f; panOffset = Offset.Zero
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                when (ev.key) {
+                    Key.V, Key.One -> { activeTool = ExcaliTool.SELECT; true }
+                    Key.H, Key.Two -> { activeTool = ExcaliTool.PAN; true }
+                    Key.R, Key.Three -> { activeTool = ExcaliTool.RECT; true }
+                    Key.D, Key.Four -> { activeTool = ExcaliTool.DIAMOND; true }
+                    Key.O, Key.Five -> { activeTool = ExcaliTool.ELLIPSE; true }
+                    Key.A, Key.Six -> { activeTool = ExcaliTool.ARROW; true }
+                    Key.P, Key.Seven -> { activeTool = ExcaliTool.PEN; true }
+                    Key.M, Key.Eight -> { activeTool = ExcaliTool.HIGHLIGHTER; true }
+                    Key.T, Key.Nine -> { activeTool = ExcaliTool.TEXT; true }
+                    Key.E -> { activeTool = if (ev.isShiftPressed) ExcaliTool.PIXEL_ERASER else ExcaliTool.ERASER; true }
+                    Key.X -> { activeTool = ExcaliTool.PIXEL_ERASER; true }
+                    Key.S -> { shapePenEnabled = !shapePenEnabled; true }
+                    Key.LeftBracket -> { setCurrentToolStrokeWidth((strokeWidth - 1.0).coerceAtLeast(1.0)); true }
+                    Key.RightBracket -> { setCurrentToolStrokeWidth((strokeWidth + 1.0).coerceAtMost(36.0)); true }
+                    Key.Delete, Key.Backspace -> {
+                        if (selectedIds.isNotEmpty()) {
+                            val targets = selectedIds
+                            selectedIds = emptySet()
+                            commitDoc(document.copy(elements = document.elements.filterNot { it.id in targets }))
+                            true
+                        } else false
+                    }
+                    Key.Escape -> {
+                        selectedIds = emptySet()
+                        activeTool = ExcaliTool.SELECT
+                        true
+                    }
+                    Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown -> {
+                        if (selectedIds.isEmpty()) false
+                        else {
+                            val step = if (ev.isShiftPressed) 12.0 else 2.0
+                            val dx = when (ev.key) { Key.DirectionLeft -> -step; Key.DirectionRight -> step; else -> 0.0 }
+                            val dy = when (ev.key) { Key.DirectionUp -> -step; Key.DirectionDown -> step; else -> 0.0 }
+                            commitDoc(document.copy(elements = document.elements.map { el ->
+                                if (el.id in selectedIds) el.copy(x = el.x + dx, y = el.y + dy) else el
+                            }))
+                            true
+                        }
+                    }
+                    else -> false
+                }
+            },
+    ) {
         // 1. Unified Folio-style flat 40.dp Mochi Toolbar (identical visual language to FolioEditor!)
         Row(
             modifier = Modifier
@@ -300,7 +429,7 @@ fun CanvasEditor(
         ) {
             ExcaliTool.entries.forEach { tool ->
                 val active = activeTool == tool
-                MochiTooltip(tool.shortLabel) {
+                MochiTooltip("${tool.shortLabel} (${tool.shortcutHint})") {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -460,10 +589,50 @@ fun CanvasEditor(
             Box(Modifier.fillMaxWidth().height(1.dp).background(panelBorder))
         }
 
+        val canvasMenuItems = remember(selectedIds, undoStack.size, redoStack.size) {
+            buildList {
+                add(MochiItem(label = "撤销", icon = { t -> MochiLucideIcon("undo-2", size = 14.dp, tint = t) }))
+                add(MochiItem(label = "重做", icon = { t -> MochiLucideIcon("redo-2", size = 14.dp, tint = t) }))
+                add(MochiItem(label = "重置视图 (100%)", divider = true, icon = { t -> MochiLucideIcon("maximize-2", size = 14.dp, tint = t) }))
+                add(MochiItem(label = "插入 PDF", icon = { t -> MochiLucideIcon("file-plus", size = 14.dp, tint = t) }))
+                add(MochiItem(label = "汇总批注", icon = { t -> MochiLucideIcon("list-checks", size = 14.dp, tint = t) }))
+                add(MochiItem(label = "导入 Excalidraw", divider = true, icon = { t -> MochiLucideIcon("upload", size = 14.dp, tint = t) }))
+                add(MochiItem(label = "导出 Excalidraw", icon = { t -> MochiLucideIcon("download", size = 14.dp, tint = t) }))
+                if (selectedIds.isNotEmpty()) {
+                    add(MochiItem(label = "删除选中 (${selectedIds.size})", destructive = true, divider = true, icon = { t -> MochiLucideIcon("trash-2", size = 14.dp, tint = t) }))
+                }
+            }
+        }
+
+        EditorRightClickMenuHost(
+            items = canvasMenuItems,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            onItemClick = { idx ->
+                when (idx) {
+                    0 -> if (undoStack.isNotEmpty()) {
+                        redoStack.add(document)
+                        onDocumentChange(undoStack.removeAt(undoStack.lastIndex))
+                    }
+                    1 -> if (redoStack.isNotEmpty()) {
+                        undoStack.add(document)
+                        onDocumentChange(redoStack.removeAt(redoStack.lastIndex))
+                    }
+                    2 -> { zoom = 1f; panOffset = Offset.Zero }
+                    3 -> onInsertPdf()
+                    4 -> onSummarizeAnnotations()
+                    5 -> onImportExcalidraw()
+                    6 -> onExportExcalidraw()
+                    7 -> if (selectedIds.isNotEmpty()) {
+                        val targets = selectedIds
+                        selectedIds = emptySet()
+                        commitDoc(document.copy(elements = document.elements.filterNot { it.id in targets }))
+                    }
+                }
+            },
+        ) {
         BoxWithConstraints(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .clipToBounds()
                 .onSizeChanged { viewportPx = it },
         ) {
@@ -499,6 +668,7 @@ fun CanvasEditor(
 
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        runCatching { canvasFocusRequester.requestFocus() }
                         val downTime = firstDown.uptimeMillis
                         val startPx = firstDown.position
                         var totalMovePx = 0f
@@ -969,6 +1139,7 @@ fun CanvasEditor(
                     drawCircle(color = Color(0xFFE03131), radius = r, center = center, style = Stroke(1.4f / zoom))
                 }
             }
+        }
         }
         }
     }

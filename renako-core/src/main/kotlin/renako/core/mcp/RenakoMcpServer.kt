@@ -19,8 +19,13 @@ import renako.core.grid.CellCoord
 import renako.core.grid.GridAutoFill
 import renako.core.grid.GridCodec
 import renako.core.model.NoteType
-import java.net.InetSocketAddress
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -36,7 +41,10 @@ class RenakoMcpServer(
     private val onVaultMutated: () -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private var server: com.sun.net.httpserver.HttpServer? = null
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var executor: ExecutorService? = null
     @Volatile
     var isRunning: Boolean = false
         private set
@@ -46,56 +54,155 @@ class RenakoMcpServer(
 
     fun start(port: Int = 38471): Result<String> = runCatching {
         stop()
-        val http = com.sun.net.httpserver.HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
-        http.executor = Executors.newCachedThreadPool()
-
-        http.createContext("/health") { ex ->
-            val body = """{"status":"ok","server":"renako-mcp"}""".toByteArray(Charsets.UTF_8)
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
+        val ss = ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))
+        val pool = Executors.newCachedThreadPool { r ->
+            Thread(r, "renako-mcp-worker").apply { isDaemon = true }
         }
-
-        http.createContext("/mcp") { ex ->
-            ex.responseHeaders.add("Access-Control-Allow-Origin", "*")
-            ex.responseHeaders.add("Access-Control-Allow-Headers", "Content-Type, Mcp-Session-Id")
-            ex.responseHeaders.add("Access-Control-Allow-Methods", "POST, OPTIONS")
-
-            if (ex.requestMethod.equals("OPTIONS", ignoreCase = true)) {
-                ex.sendResponseHeaders(204, -1)
-                ex.close()
-                return@createContext
-            }
-            if (!ex.requestMethod.equals("POST", ignoreCase = true)) {
-                ex.sendResponseHeaders(405, -1)
-                ex.close()
-                return@createContext
-            }
-
-            val reqText = ex.requestBody.bufferedReader(Charsets.UTF_8).readText()
-            val respObj = handleJsonRpc(reqText)
-            if (respObj == null) {
-                ex.sendResponseHeaders(202, -1)
-                ex.close()
-                return@createContext
-            }
-            val respBytes = respObj.toString().toByteArray(Charsets.UTF_8)
-            ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
-            ex.sendResponseHeaders(200, respBytes.size.toLong())
-            ex.responseBody.use { it.write(respBytes) }
-        }
-
-        http.start()
-        server = http
-        boundPort = http.address.port
+        serverSocket = ss
+        executor = pool
+        boundPort = ss.localPort
         isRunning = true
+
+        pool.execute {
+            while (isRunning && !ss.isClosed) {
+                val client = runCatching { ss.accept() }.getOrNull() ?: break
+                pool.execute { handleClient(client) }
+            }
+        }
         "http://127.0.0.1:$boundPort/mcp"
     }
 
     fun stop() {
-        runCatching { server?.stop(0) }
-        server = null
         isRunning = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        runCatching { executor?.shutdownNow() }
+        executor = null
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            runCatching {
+                sock.soTimeout = 15_000
+                val input = BufferedInputStream(sock.getInputStream())
+                val requestLine = readAsciiLine(input) ?: return
+                val parts = requestLine.split(' ')
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val rawPath = parts[1].substringBefore('?')
+
+                val headers = linkedMapOf<String, String>()
+                while (true) {
+                    val line = readAsciiLine(input) ?: break
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                    }
+                }
+
+                val out = sock.getOutputStream()
+                val corsHeaders = "Access-Control-Allow-Origin: *\r\n" +
+                    "Access-Control-Allow-Headers: Content-Type, Mcp-Session-Id\r\n" +
+                    "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+
+                if (rawPath == "/health") {
+                    val body = """{"status":"ok","server":"renako-mcp"}""".toByteArray(Charsets.UTF_8)
+                    writeHttpResponse(out, 200, "OK", "application/json; charset=utf-8", corsHeaders, body)
+                    return
+                }
+
+                if (rawPath != "/mcp") {
+                    writeHttpResponse(out, 404, "Not Found", "text/plain; charset=utf-8", corsHeaders, "Not Found".toByteArray())
+                    return
+                }
+
+                if (method == "OPTIONS") {
+                    writeHttpResponse(out, 204, "No Content", null, corsHeaders, ByteArray(0))
+                    return
+                }
+                if (method != "POST") {
+                    writeHttpResponse(out, 405, "Method Not Allowed", null, corsHeaders, ByteArray(0))
+                    return
+                }
+
+                val bodyBytes = readHttpBody(input, headers)
+                val reqText = bodyBytes.toString(Charsets.UTF_8)
+                val respObj = handleJsonRpc(reqText)
+                if (respObj == null) {
+                    writeHttpResponse(out, 202, "Accepted", null, corsHeaders, ByteArray(0))
+                    return
+                }
+                val respBytes = respObj.toString().toByteArray(Charsets.UTF_8)
+                writeHttpResponse(out, 200, "OK", "application/json; charset=utf-8", corsHeaders, respBytes)
+            }
+        }
+    }
+
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val baos = ByteArrayOutputStream(128)
+        var b = input.read()
+        if (b == -1) return null
+        while (b != -1) {
+            if (b == '\n'.code) break
+            if (b != '\r'.code) baos.write(b)
+            b = input.read()
+        }
+        return baos.toString(Charsets.US_ASCII)
+    }
+
+    private fun readHttpBody(input: BufferedInputStream, headers: Map<String, String>): ByteArray {
+        val te = headers["transfer-encoding"]?.lowercase().orEmpty()
+        if (te.contains("chunked")) {
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val sizeLine = readAsciiLine(input)?.trim()?.substringBefore(';') ?: break
+                val chunkSize = sizeLine.toIntOrNull(16) ?: break
+                if (chunkSize <= 0) {
+                    readAsciiLine(input)
+                    break
+                }
+                val buf = ByteArray(chunkSize)
+                var read = 0
+                while (read < chunkSize) {
+                    val n = input.read(buf, read, chunkSize - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                out.write(buf, 0, read)
+                readAsciiLine(input) // trailing CRLF
+            }
+            return out.toByteArray()
+        }
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLength <= 0) return ByteArray(0)
+        val buf = ByteArray(contentLength.coerceAtMost(8 * 1024 * 1024))
+        var offset = 0
+        while (offset < buf.size) {
+            val n = input.read(buf, offset, buf.size - offset)
+            if (n <= 0) break
+            offset += n
+        }
+        return if (offset == buf.size) buf else buf.copyOf(offset)
+    }
+
+    private fun writeHttpResponse(
+        out: java.io.OutputStream,
+        statusCode: Int,
+        reason: String,
+        contentType: String?,
+        extraHeaders: String,
+        body: ByteArray,
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(statusCode).append(' ').append(reason).append("\r\n")
+        sb.append(extraHeaders)
+        if (contentType != null) sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Content-Length: ").append(body.size).append("\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        if (body.isNotEmpty()) out.write(body)
+        out.flush()
     }
 
     internal fun handleJsonRpc(rawBody: String): JsonObject? {

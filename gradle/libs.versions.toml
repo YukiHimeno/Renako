@@ -8,6 +8,7 @@ coroutines = "1.10.2"
 serialization = "1.8.1"
 pdfbox = "3.0.4"
 jlatexmath = "1.0.7"
+jlatexmath-android = "0.2.0"
 commonmark = "0.24.0"
 okhttp = "4.12.0"
 androidx-activity = "1.10.1"
@@ -25,6 +26,9 @@ kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutine
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
 jlatexmath = { module = "org.scilab.forge:jlatexmath", version.ref = "jlatexmath" }
+jlatexmath-font-greek = { module = "org.scilab.forge:jlatexmath-font-greek", version.ref = "jlatexmath" }
+jlatexmath-android = { module = "ru.noties:jlatexmath-android", version.ref = "jlatexmath-android" }
+jlatexmath-android-font-greek = { module = "ru.noties:jlatexmath-android-font-greek", version.ref = "jlatexmath-android" }
 commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
 commonmark-tables = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }
 commonmark-strikethrough = { module = "org.commonmark:commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }

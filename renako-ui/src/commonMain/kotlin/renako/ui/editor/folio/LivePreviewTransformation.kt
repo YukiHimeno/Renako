@@ -32,6 +32,7 @@ class LivePreviewVisualTransformation(
     private val accentColor: Color,
     private val codeBgColor: Color,
     private val mathColor: Color,
+    private val zoomScale: Float = 1f,
 ) : VisualTransformation {
 
     @Volatile
@@ -329,7 +330,8 @@ class LivePreviewVisualTransformation(
                     headingMatch != null -> {
                         val hashesLen = headingMatch.groupValues[1].length
                         val prefixLen = hashesLen + headingMatch.groupValues[2].length
-                        val fontSize = when (hashesLen) { 1 -> 26.sp; 2 -> 21.sp; 3 -> 18.sp; else -> 16.sp }
+                        val baseSize = when (hashesLen) { 1 -> 26f; 2 -> 21f; 3 -> 18f; else -> 16f }
+                        val fontSize = (baseSize * zoomScale).sp
                         val hStyle = SpanStyle(fontSize = fontSize, fontWeight = FontWeight.Bold, color = textColor)
                         if (isActiveLine) {
                             emitRange(lineStart, lineStart + prefixLen, SpanStyle(color = syntaxMutedColor, fontSize = fontSize, fontWeight = FontWeight.Normal))

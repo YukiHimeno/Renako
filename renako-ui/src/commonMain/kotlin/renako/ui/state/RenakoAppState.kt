@@ -95,6 +95,7 @@ class RenakoAppState(
         private set
     var renamingBlobHash by mutableStateOf<String?>(null)
     var showCommandPalette by mutableStateOf(false)
+    var showShortcutsDialog by mutableStateOf(false)
     var showHistoryDialog by mutableStateOf(false)
     var noteHistorySnapshots by mutableStateOf<List<AutomergeVaultRepository.NoteHistorySnapshot>>(emptyList())
         private set
@@ -102,6 +103,7 @@ class RenakoAppState(
     // Obsidian-style multi-tab workspace
     var openTabIds by mutableStateOf<List<String>>(emptyList())
         private set
+    private val closedTabStack = ArrayDeque<String>()
     var selectedNoteId by mutableStateOf<String?>(null)
         private set
 
@@ -189,7 +191,7 @@ class RenakoAppState(
         scope.launch {
             isCheckingUpdate = true
             updateCheckError = null
-            val res = RenakoUpdateChecker.checkForUpdates()
+            val res = RenakoUpdateChecker.checkForUpdates(silent = silent)
             isCheckingUpdate = false
             res.fold(
                 onSuccess = { info ->
@@ -855,7 +857,7 @@ class RenakoAppState(
                 dirtyIndex.set(false)
                 dirtyBlobs.set(false)
                 cloudSyncStatus = CloudSyncStatus.SYNCED
-                applyRemoteChangesQuietly(report)
+                applyRemoteChangesSilently(report)
                 val backendLabel = shortBackendLabel(syncConfig.type)
                 statusBanner = if (report.hasRemoteChanges) {
                     "已同步云端更新 ($backendLabel)"
@@ -884,7 +886,7 @@ class RenakoAppState(
      * Hot-merges remote Automerge CRDT updates into the active UI state without flickering
      * or disturbing the user if nothing actually changed.
      */
-    private fun applyRemoteChangesQuietly(report: SyncReport) {
+    private fun applyRemoteChangesSilently(report: SyncReport) {
         if (!report.hasRemoteChanges) return
         notes = repository.listNotes()
         casResources = repository.cas.listAllRefs().sortedBy { it.fileName.lowercase() }
@@ -946,11 +948,50 @@ class RenakoAppState(
     fun closeTab(noteId: String) {
         flushPendingSave()
         val idx = openTabIds.indexOf(noteId)
+        if (idx == -1) return
+        closedTabStack.remove(noteId)
+        closedTabStack.addLast(noteId)
+        if (closedTabStack.size > 30) closedTabStack.removeFirst()
         openTabIds = openTabIds.filterNot { it == noteId }
         if (selectedNoteId == noteId) {
             selectedNoteId = openTabIds.getOrNull((idx - 1).coerceAtLeast(0))
             loadActiveNoteContent()
         }
+    }
+
+    fun closeCurrentTab() {
+        selectedNoteId?.let { closeTab(it) }
+    }
+
+    fun reopenLastClosedTab(): Boolean {
+        val validIds = notes.map { it.meta.id }.toSet()
+        while (closedTabStack.isNotEmpty()) {
+            val candidate = closedTabStack.removeLast()
+            if (candidate in validIds && candidate !in openTabIds) {
+                selectNote(candidate)
+                return true
+            }
+        }
+        return false
+    }
+
+    fun selectNextTab() {
+        if (openTabIds.size < 2) return
+        val idx = openTabIds.indexOf(selectedNoteId)
+        val nextIdx = if (idx == -1) 0 else (idx + 1) % openTabIds.size
+        selectNote(openTabIds[nextIdx])
+    }
+
+    fun selectPrevTab() {
+        if (openTabIds.size < 2) return
+        val idx = openTabIds.indexOf(selectedNoteId)
+        val prevIdx = if (idx <= 0) openTabIds.lastIndex else idx - 1
+        selectNote(openTabIds[prevIdx])
+    }
+
+    fun selectTabAt(index: Int) {
+        val target = openTabIds.getOrNull(index) ?: return
+        selectNote(target)
     }
 
     private fun loadActiveNoteContent() {

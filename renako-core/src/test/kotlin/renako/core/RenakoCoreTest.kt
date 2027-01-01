@@ -607,4 +607,48 @@ class RenakoCoreTest {
         val zipBytes = renako.core.crdt.VaultMaintenance.exportVaultZipBytes(repoA)
         assertTrue(zipBytes.size > 100)
     }
+
+    @Test
+    fun `gridcraft formula engine supports absolute refs, lookup, percent, concat, sort and row ops`() {
+        val cells = mapOf(
+            "A1" to "商品", "B1" to "价格", "C1" to "折扣",
+            "A2" to "香蕉", "B2" to "30", "C2" to "80%",
+            "A3" to "苹果", "B3" to "10", "C3" to "50%",
+            "A4" to "樱桃", "B4" to "20", "C4" to "100%",
+            "D2" to "=\$B\$2*C2",
+            "D3" to "=VLOOKUP(\"苹果\", A2:B4, 2, FALSE)",
+            "D4" to "=XLOOKUP(\"樱桃\", A2:A4, B2:B4, 0)",
+            "E2" to "=A2 & \":\" & B2",
+            "E3" to "=IFERROR(1/0, 999)",
+            "E4" to "=MEDIAN(B2:B4)",
+            "F2" to "=INDEX(B2:B4, MATCH(\"樱桃\", A2:A4, 0), 1)",
+        )
+        val eval = FormulaEngine(cells).evaluateAll()
+        assertEquals("24", eval["D2"]?.displayString())
+        assertEquals("10", eval["D3"]?.displayString())
+        assertEquals("20", eval["D4"]?.displayString())
+        assertEquals("香蕉:30", eval["E2"]?.displayString())
+        assertEquals("999", eval["E3"]?.displayString())
+        assertEquals("20", eval["E4"]?.displayString())
+        assertEquals("20", eval["F2"]?.displayString())
+        assertEquals("¥24.00", eval["D2"]?.displayString(renako.core.grid.NumberFormat.CURRENCY))
+
+        // Sort by column B ascending (preserving header row 1)
+        val doc = GridDocument(rowCount = 10, colCount = 6, cells = mapOf(
+            "A1" to "商品", "B1" to "价格",
+            "A2" to "香蕉", "B2" to "30",
+            "A3" to "苹果", "B3" to "10",
+            "A4" to "樱桃", "B4" to "20",
+        ))
+        val sorted = renako.core.grid.GridOperations.sortByColumn(doc, col = 1, ascending = true, preserveHeader = true)
+        assertEquals("苹果", sorted.cells["A2"])
+        assertEquals("10", sorted.cells["B2"])
+        assertEquals("樱桃", sorted.cells["A3"])
+        assertEquals("香蕉", sorted.cells["A4"])
+
+        // Insert row shifts formulas cleanly
+        val withSum = doc.copy(cells = doc.cells + ("B5" to "=SUM(B2:B4)"))
+        val inserted = renako.core.grid.GridOperations.insertRowAt(withSum, atRow = 1)
+        assertEquals("=SUM(B3:B5)", inserted.cells["B6"])
+    }
 }

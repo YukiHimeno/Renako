@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,8 +53,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -252,12 +256,72 @@ fun RenakoApp(
                 .fillMaxSize()
                 .background(MochiTheme.colorScheme.background)
                 .onPreviewKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyDown && (ev.isCtrlPressed || ev.isMetaPressed) &&
-                        (ev.key == Key.K || ev.key == Key.P)
-                    ) {
-                        state.showCommandPalette = !state.showCommandPalette
-                        true
-                    } else false
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val mod = ev.isCtrlPressed || ev.isMetaPressed
+                    if (mod) {
+                        when (ev.key) {
+                            Key.K, Key.P -> {
+                                state.showCommandPalette = !state.showCommandPalette
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.W -> {
+                                state.closeCurrentTab()
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.T if ev.isShiftPressed -> {
+                                if (state.reopenLastClosedTab()) return@onPreviewKeyEvent true
+                            }
+                            Key.Tab -> {
+                                if (ev.isShiftPressed) state.selectPrevTab() else state.selectNextTab()
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.PageDown -> {
+                                state.selectNextTab()
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.PageUp -> {
+                                state.selectPrevTab()
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.N -> {
+                                state.quickCreateNote(NoteType.FOLIO)
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.Backslash -> {
+                                state.showExplorer = !state.showExplorer
+                                state.saveUiPrefs()
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.Comma -> {
+                                state.showSettingsDialog = !state.showSettingsDialog
+                                return@onPreviewKeyEvent true
+                            }
+                            Key.Slash -> {
+                                state.showShortcutsDialog = !state.showShortcutsDialog
+                                return@onPreviewKeyEvent true
+                            }
+                            else -> Unit
+                        }
+                    }
+                    if (ev.isAltPressed && !mod) {
+                        val tabIndex = when (ev.key) {
+                            Key.One -> 0
+                            Key.Two -> 1
+                            Key.Three -> 2
+                            Key.Four -> 3
+                            Key.Five -> 4
+                            Key.Six -> 5
+                            Key.Seven -> 6
+                            Key.Eight -> 7
+                            Key.Nine -> (state.openTabIds.lastIndex).coerceAtLeast(0)
+                            else -> -1
+                        }
+                        if (tabIndex >= 0) {
+                            state.selectTabAt(tabIndex)
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    false
                 },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -412,6 +476,11 @@ fun RenakoApp(
             visible = state.showCommandPalette,
             state = state,
             onDismiss = { state.showCommandPalette = false },
+        )
+
+        ShortcutsHelpDialog(
+            visible = state.showShortcutsDialog,
+            onDismiss = { state.showShortcutsDialog = false },
         )
 
         NoteHistoryDialog(
@@ -657,7 +726,6 @@ private fun MobileMochiWorkspace(
     val border = colors.outlineVariant.copy(alpha = 0.55f)
 
     val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-    val imeOrNavBottom = WindowInsets.ime.union(WindowInsets.navigationBars)
 
     MochiSidebarLayout(
         state = sidebarState,
@@ -668,14 +736,14 @@ private fun MobileMochiWorkspace(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.surfaceContainerLow)
-                    .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
-                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
+                    .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Start)),
             )
         },
         content = {
             MochiMaterialsScope(MochiMaterials()) {
-                // Full-bleed edge-to-edge surface: top bar extends behind status bar/cutout,
-                // editor background extends seamlessly behind the transparent gesture nav pill!
+                // TRUE Edge-to-Edge: top bar extends behind status bar/cutout, and the active editor
+                // (Folio text / Canvas drawing / Grid cells) renders & scrolls ALL THE WAY behind the
+                // transparent bottom gesture pill! Only IME keyboard pushes content up when typing.
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -715,7 +783,7 @@ private fun MobileMochiWorkspace(
                             .weight(1f)
                             .fillMaxWidth()
                             .windowInsetsPadding(topInsets.only(WindowInsetsSides.Horizontal))
-                            .windowInsetsPadding(imeOrNavBottom.only(WindowInsetsSides.Bottom)),
+                            .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom)),
                     )
                 }
             }
@@ -793,8 +861,10 @@ private fun NoteExplorerColumn(
         val pinned = state.filteredNotes.filter { it.meta.pinned }
         val regular = state.filteredNotes.filterNot { it.meta.pinned }
 
+        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = navBottomPad + 12.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             if (pinned.isNotEmpty()) {
@@ -1724,6 +1794,14 @@ private fun CloudSyncStatusPill(
     }
 }
 
+private data class PaletteCommand(
+    val label: String,
+    val icon: String,
+    val shortcut: String = "",
+    val keywords: String = "",
+    val action: () -> Unit,
+)
+
 @Composable
 private fun CommandPaletteDialog(
     visible: Boolean,
@@ -1734,31 +1812,54 @@ private fun CommandPaletteDialog(
     val textStyles = MochiTheme.textStyles
     var query by remember(visible) { mutableStateOf("") }
 
-    val commands = remember(state.selectedNoteId, state.darkMode) {
+    val commands = remember(state.selectedNoteId, state.darkMode, state.pureBlackDark, state.liquidGlassEnabled, state.showExplorer, state.showInspector) {
         listOf(
-            Triple("新建笺纸", "file-text") { state.quickCreateNote(NoteType.FOLIO) },
-            Triple("新建绘板", "pen-tool") { state.quickCreateNote(NoteType.CANVAS) },
-            Triple("新建算表", "table") { state.quickCreateNote(NoteType.GRID) },
-            Triple("新建文件夹", "folder-plus") { state.showNewFolderDialog = true },
-            Triple("立即同步云端", "refresh-cw") { state.syncNow() },
-            Triple("导出当前笺纸为 PDF", "file-down") { state.exportCurrentFolioPdf() },
-            Triple("导出整库 ZIP 备份", "archive") { state.exportVaultZip() },
-            Triple("清理孤儿 CAS 资源", "trash-2") { state.purgeOrphanCasResources() },
-            Triple("查看当前笔记历史版本", "history") { state.openHistoryForCurrentNote() },
-            Triple("切换浅色 / 深色模式", "moon") { state.darkMode = !state.darkMode; state.saveUiPrefs() },
-            Triple("打开设置", "settings") { state.showSettingsDialog = true },
+            PaletteCommand("查阅全部快捷键", "keyboard", "Ctrl+/", "shortcut keymap 快捷键 帮助 help") { state.showShortcutsDialog = true },
+            PaletteCommand("新建笺纸 (Markdown)", "file-text", "Ctrl+N", "new folio md 新建 笔记") { state.quickCreateNote(NoteType.FOLIO) },
+            PaletteCommand("新建绘板 (Excalidraw)", "pen-tool", "", "new canvas draw 新建 画板") { state.quickCreateNote(NoteType.CANVAS) },
+            PaletteCommand("新建算表 (Grid)", "table", "", "new grid excel 新建 表格") { state.quickCreateNote(NoteType.GRID) },
+            PaletteCommand("新建文件夹", "folder-plus", "", "new folder dir 目录") { state.openNewFolderDialog(state.activeFolder) },
+            PaletteCommand("关闭当前标签页", "x", "Ctrl+W", "close tab 关闭 标签") { state.closeCurrentTab() },
+            PaletteCommand("恢复刚关闭的标签页", "undo-2", "Ctrl+Shift+T", "reopen tab 恢复 标签") { state.reopenLastClosedTab() },
+            PaletteCommand("切换到下一个标签页", "arrow-right", "Ctrl+Tab", "next tab 下一个 标签") { state.selectNextTab() },
+            PaletteCommand("切换到上一个标签页", "arrow-left", "Ctrl+Shift+Tab", "prev tab 上一个 标签") { state.selectPrevTab() },
+            PaletteCommand("切换左侧文件栏", "panel-left", "Ctrl+\\", "explorer sidebar 侧边栏") { state.showExplorer = !state.showExplorer; state.saveUiPrefs() },
+            PaletteCommand("切换右侧检查器", "panel-right", "", "inspector outline backlinks 检查器 大纲 反链") { state.showInspector = !state.showInspector; state.saveUiPrefs() },
+            PaletteCommand("立即同步云端", "refresh-cw", "", "sync cloud webdav s3 同步") { state.syncNow() },
+            PaletteCommand("配置同步后端", "cloud", "", "sync settings webdav s3 同步设置") { state.showSyncDialog = true },
+            PaletteCommand("导出当前笺纸为 PDF", "file-down", "", "export pdf 导出") { state.exportCurrentFolioPdf() },
+            PaletteCommand("导出当前笔记源文件", "download", "", "export md excalidraw csv 导出") { state.exportNote() },
+            PaletteCommand("导出整库 ZIP 备份", "archive", "", "export vault zip 备份") { state.exportVaultZip() },
+            PaletteCommand("插入图片到当前笺纸", "image", "", "insert image 图片") { state.importImageIntoFolio() },
+            PaletteCommand("插入 PDF 到当前绘板", "file-plus", "", "insert pdf 批注") { state.importPdfIntoCanvas() },
+            PaletteCommand("汇总绘板 PDF 批注为笺纸", "list-checks", "", "summarize pdf annotations 汇总 批注") { state.summarizeCanvasAnnotationsToFolio() },
+            PaletteCommand("添加 CAS 附件资源", "paperclip", "", "cas resource 附件 资源") { state.importCasResource() },
+            PaletteCommand("清理孤儿 CAS 资源", "trash-2", "", "gc clean orphan cas 清理") { state.purgeOrphanCasResources() },
+            PaletteCommand("查看当前笔记历史版本", "history", "", "history snapshot 历史 版本") { state.openHistoryForCurrentNote() },
+            PaletteCommand("重命名当前笔记", "pencil", "", "rename note 重命名") { state.selectedNoteId?.let { state.renamingNoteId = it } },
+            PaletteCommand("移动当前笔记到文件夹", "folder-input", "", "move note folder 移动") { state.selectedNoteId?.let { state.movingNoteId = it } },
+            PaletteCommand("置顶 / 取消置顶当前笔记", "pin", "", "pin note 置顶") { state.selectedNoteId?.let { state.togglePin(it) } },
+            PaletteCommand("切换浅色 / 深色模式", "moon", "", "theme dark light 深色 浅色") { state.darkMode = !state.darkMode; state.saveUiPrefs() },
+            PaletteCommand("切换纯黑深色 (AMOLED)", "contrast", "", "amoled black 纯黑") { state.pureBlackDark = !state.pureBlackDark; state.saveUiPrefs() },
+            PaletteCommand("切换液态玻璃效果", "sparkles", "", "glass blur 液态玻璃 性能") { state.liquidGlassEnabled = !state.liquidGlassEnabled; state.saveUiPrefs() },
+            PaletteCommand("检查软件更新", "arrow-up-circle", "", "update release 更新") { state.checkForUpdates(silent = false) },
+            PaletteCommand("打开设置", "settings", "Ctrl+,", "settings preferences 设置") { state.showSettingsDialog = true },
         )
     }
 
     val matchedNotes = remember(query, state.notes) {
         val q = query.trim()
-        if (q.isEmpty()) state.notes.take(6)
+        if (q.isEmpty()) state.notes.take(5)
         else state.notes.filter { it.meta.title.contains(q, ignoreCase = true) || it.meta.folder.contains(q, ignoreCase = true) }.take(8)
     }
     val matchedCmds = remember(query, commands) {
         val q = query.trim()
-        if (q.isEmpty()) commands.take(6)
-        else commands.filter { it.first.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) commands
+        else commands.filter {
+            it.label.contains(q, ignoreCase = true) ||
+                it.keywords.contains(q, ignoreCase = true) ||
+                it.shortcut.contains(q, ignoreCase = true)
+        }
     }
 
     MochiDialog(
@@ -1770,21 +1871,55 @@ private fun CommandPaletteDialog(
         ),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().height(360.dp),
+            modifier = Modifier.fillMaxWidth().height(420.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MochiDialogTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "搜索笔记或命令（如 PDF / 同步 / 历史 / 新建）…",
+                placeholder = "搜索笔记或命令（如 快捷键 / 标签 / PDF / 同步 / 历史）…",
                 modifier = Modifier.fillMaxWidth(),
             )
             Column(
                 modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (matchedCmds.isNotEmpty()) {
+                    BasicText("快捷命令 (${matchedCmds.size})", style = textStyles.labelSmall.copy(color = colors.primary, fontWeight = FontWeight.SemiBold))
+                    matchedCmds.forEach { cmd ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    onDismiss()
+                                    cmd.action()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MochiLucideIcon(name = cmd.icon, size = 14.dp, tint = colors.primary)
+                            BasicText(cmd.label, style = textStyles.bodySmall.copy(color = colors.onSurface), modifier = Modifier.weight(1f))
+                            if (cmd.shortcut.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(colors.surfaceContainerHigh)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    BasicText(
+                                        text = cmd.shortcut,
+                                        style = textStyles.labelSmall.copy(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (matchedNotes.isNotEmpty()) {
-                    BasicText("笔记", style = textStyles.labelSmall.copy(color = colors.primary, fontWeight = FontWeight.SemiBold))
+                    Spacer(Modifier.height(4.dp))
+                    BasicText("快速跳转笔记 (${matchedNotes.size})", style = textStyles.labelSmall.copy(color = colors.primary, fontWeight = FontWeight.SemiBold))
                     matchedNotes.forEach { n ->
                         Row(
                             modifier = Modifier
@@ -1803,7 +1938,7 @@ private fun CommandPaletteDialog(
                                 NoteType.CANVAS -> "pen-tool"
                                 NoteType.GRID -> "table"
                             }
-                            MochiLucideIcon(name = icon, size = 14.dp, tint = colors.primary)
+                            MochiLucideIcon(name = icon, size = 14.dp, tint = colors.onSurfaceVariant)
                             BasicText(n.meta.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = textStyles.bodySmall.copy(color = colors.onSurface), modifier = Modifier.weight(1f))
                             if (n.meta.folder.isNotBlank()) {
                                 BasicText(n.meta.folder, style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
@@ -1811,23 +1946,103 @@ private fun CommandPaletteDialog(
                         }
                     }
                 }
-                if (matchedCmds.isNotEmpty()) {
-                    BasicText("快捷命令", style = textStyles.labelSmall.copy(color = colors.primary, fontWeight = FontWeight.SemiBold))
-                    matchedCmds.forEach { (label, icon, action) ->
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutsHelpDialog(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val colors = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    val sections = remember {
+        listOf(
+            "全局与标签页" to listOf(
+                "Ctrl+K / Ctrl+P" to "打开命令面板",
+                "Ctrl+/" to "打开快捷键速查表",
+                "Ctrl+N" to "新建笺纸笔记",
+                "Ctrl+W" to "关闭当前标签页",
+                "Ctrl+Shift+T" to "恢复刚关闭的标签页",
+                "Ctrl+Tab / Ctrl+PgDn" to "切换到下一个标签页",
+                "Ctrl+Shift+Tab / Ctrl+PgUp" to "切换到上一个标签页",
+                "Alt+1 ~ Alt+9" to "直接跳转到第 1~9 个标签页",
+                "Ctrl+\\" to "展开 / 收起左侧文件栏",
+                "Ctrl+," to "打开设置面板",
+            ),
+            "笺纸 (Folio) 编辑" to listOf(
+                "/" to "在光标处弹出斜杠命令菜单（Tab 切换 / Enter 确认）",
+                "Ctrl+B / Ctrl+I / Ctrl+U" to "加粗 / 斜体 / 下划线（重复按取消）",
+                "Ctrl+E / Ctrl+Shift+H / Ctrl+Shift+X" to "行内代码 / 高亮 / 删除线（重复按取消）",
+                "Ctrl+1 / Ctrl+2 / Ctrl+3" to "切换一级 / 二级 / 三级标题",
+                "Ctrl+Shift+T" to "切换待办复选框",
+                "Tab / Shift+Tab" to "当前行或选区缩进 / 反缩进",
+                "Ctrl+F" to "文档内查找与替换",
+                "Ctrl+Z / Ctrl+Y" to "撤销 / 重做（含快捷键包裹操作）",
+                "Ctrl++ / Ctrl+- / Ctrl+0" to "放大 / 缩小 / 重置正文缩放",
+            ),
+            "绘板 (Canvas)" to listOf(
+                "V / H / R / D / O / A" to "选择 / 抓手 / 矩形 / 菱形 / 椭圆 / 箭头",
+                "P / M / T / E / X" to "画笔 / 荧光笔 / 文字 / 整笔橡皮 / 像素橡皮",
+                "S" to "开启 / 关闭「规整」自动图形识别",
+                "[ / ]" to "减小 / 增大当前工具线宽或橡皮半径",
+                "Ctrl+A / Ctrl+D / Del" to "全选 / 复制选中图形 / 删除选中",
+                "↑ ↓ ← → (Shift 加速)" to "微移选中图形",
+                "Ctrl+Z / Ctrl+Y / Ctrl+0" to "撤销 / 重做 / 重置画布视图 100%",
+            ),
+            "算表 (Grid)" to listOf(
+                "双击 / F2 / Enter" to "在单元格内直接编辑",
+                "↑ ↓ ← → / Shift+方向键" to "移动选区 / 扩展多选区域",
+                "Tab / Shift+Tab" to "提交并向右 / 向左移动一格",
+                "Ctrl+C / Ctrl+V / Del" to "TSV 复制 / 粘贴 / 清空选区",
+                "Ctrl+B / Ctrl+I / Ctrl+F" to "加粗 / 斜体 / 打开筛选条",
+                "Ctrl+Z / Ctrl+Y" to "撤销 / 重做",
+            ),
+        )
+    }
+
+    MochiDialog(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        title = "快捷键速查表",
+        actions = persistentListOf(
+            MochiDialogAction(label = "关闭", role = MochiDialogActionRole.Primary, onClick = onDismiss),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().height(430.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            sections.forEach { (sectionTitle, rows) ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BasicText(
+                        text = sectionTitle,
+                        style = textStyles.labelMedium.copy(color = colors.primary, fontWeight = FontWeight.Bold),
+                    )
+                    rows.forEach { (keys, desc) ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    onDismiss()
-                                    action()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .background(colors.surfaceContainer)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            MochiLucideIcon(name = icon, size = 14.dp, tint = colors.onSurfaceVariant)
-                            BasicText(label, style = textStyles.bodySmall.copy(color = colors.onSurface))
+                            BasicText(desc, style = textStyles.bodySmall.copy(color = colors.onSurface), modifier = Modifier.weight(1f))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.surfaceContainerHigh)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                BasicText(
+                                    text = keys,
+                                    style = textStyles.labelSmall.copy(fontFamily = FontFamily.Monospace, color = colors.primary),
+                                )
+                            }
                         }
                     }
                 }

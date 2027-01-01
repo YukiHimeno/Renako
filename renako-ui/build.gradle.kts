@@ -56,6 +56,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.pdfbox)
             implementation(libs.jlatexmath)
+            implementation(libs.jlatexmath.font.greek)
         }
         jvmTest.dependencies {
             implementation(kotlin("test"))
@@ -64,6 +65,8 @@ kotlin {
         if (hasAndroidSdk) {
             androidMain.dependencies {
                 implementation(libs.androidx.core.ktx)
+                implementation(libs.jlatexmath.android)
+                implementation(libs.jlatexmath.android.font.greek)
             }
         }
     }

@@ -51,7 +51,7 @@ actual object PlatformBridge {
         latexCache[key]?.let { return it }
         return runCatching {
             val formula = TeXFormula(trimmed)
-            val icon = formula.createTeXIcon(TeXConstants.STYLE_DISPLAY, fontSizePx)
+            val icon = formula.createTeXIcon(TeXConstants.STYLE_DISPLAY, fontSizePx * 1.5f)
             icon.insets = java.awt.Insets(6, 8, 6, 8)
             val w = icon.iconWidth.coerceAtLeast(1)
             val h = icon.iconHeight.coerceAtLeast(1)
@@ -60,14 +60,13 @@ actual object PlatformBridge {
             try {
                 g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
                 g2.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                g2.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
                 icon.setForeground(AwtColor(colorArgb, true))
                 icon.paintIcon(null, g2, 0, 0)
             } finally {
                 g2.dispose()
             }
-            val baos = ByteArrayOutputStream()
-            ImageIO.write(img, "png", baos)
-            val bmp = SkiaImage.makeFromEncoded(baos.toByteArray()).toComposeImageBitmap()
+            val bmp = img.toComposeImageBitmap()
             if (latexCache.size > 128) latexCache.clear()
             latexCache[key] = bmp
             bmp
