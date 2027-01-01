@@ -466,10 +466,26 @@ class RenakoCoreTest {
         assertTrue("工作/项目B" in repo2.listFolders())
         assertEquals("工作/项目B", repo2.getNoteMeta(n1.id)?.folder)
 
-        // Delete folder -> note moves to root ("")
+        // Delete nested folder -> note moves up to parent folder ("工作")
         repo2.deleteFolder("工作/项目B")
         assertFalse("工作/项目B" in repo2.listFolders())
+        assertTrue("工作" in repo2.listFolders())
+        assertEquals("工作", repo2.getNoteMeta(n1.id)?.folder)
+
+        // Multi-level nested folder rename & move
+        repo2.createFolder("工作/子目录/深层")
+        val n2 = repo2.createNote(NoteType.FOLIO, "深层文档", folder = "工作/子目录/深层")
+        repo2.renameFolder("工作", "研发")
+        assertTrue("研发/子目录/深层" in repo2.listFolders())
+        assertFalse("工作/子目录/深层" in repo2.listFolders())
+        assertEquals("研发/子目录/深层", repo2.getNoteMeta(n2.id)?.folder)
+
+        // Delete top-level folder -> notes move to root ("")
+        repo2.deleteFolder("研发")
+        assertFalse("研发" in repo2.listFolders())
+        assertFalse("研发/子目录/深层" in repo2.listFolders())
         assertEquals("", repo2.getNoteMeta(n1.id)?.folder)
+        assertEquals("", repo2.getNoteMeta(n2.id)?.folder)
     }
 
     @Test

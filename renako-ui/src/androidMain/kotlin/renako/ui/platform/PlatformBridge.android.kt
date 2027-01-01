@@ -32,12 +32,69 @@ object AndroidPlatformHost {
     private var launchPicker: ((Array<String>) -> Unit)? = null
 
     @Volatile
+    private var launchCreateDocument: ((String, String) -> Unit)? = null
+
+    @Volatile
+    private var onThemeBarsChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
     private var pendingPick: CompletableDeferred<PickedFile?>? = null
 
-    fun bind(context: Context, launchPicker: (Array<String>) -> Unit, activity: Activity? = null) {
+    @Volatile
+    private var pendingExportBytes: ByteArray? = null
+
+    @Volatile
+    private var pendingExportResult: CompletableDeferred<Boolean>? = null
+
+    fun bind(
+        context: Context,
+        launchPicker: (Array<String>) -> Unit,
+        launchCreateDocument: ((String, String) -> Unit)? = null,
+        onThemeBarsChanged: ((Boolean) -> Unit)? = null,
+        activity: Activity? = null,
+    ) {
         this.appContext = context.applicationContext
         if (activity != null) this.activityRef = WeakReference(activity)
         this.launchPicker = launchPicker
+        this.launchCreateDocument = launchCreateDocument
+        this.onThemeBarsChanged = onThemeBarsChanged
+    }
+
+    internal fun notifySystemBarsTheme(isDark: Boolean) {
+        onThemeBarsChanged?.invoke(isDark)
+    }
+
+    internal suspend fun requestCreateDocument(fileName: String, mimeType: String, bytes: ByteArray): Boolean {
+        val launcher = launchCreateDocument ?: return false
+        val deferred = CompletableDeferred<Boolean>()
+        pendingExportBytes = bytes
+        pendingExportResult = deferred
+        val act = currentActivity()
+        if (act != null) {
+            act.runOnUiThread { launcher.invoke(fileName, mimeType) }
+        } else {
+            launcher.invoke(fileName, mimeType)
+        }
+        return deferred.await()
+    }
+
+    fun onDocumentCreated(context: Context, uri: Uri?) {
+        val bytes = pendingExportBytes
+        val deferred = pendingExportResult
+        pendingExportBytes = null
+        pendingExportResult = null
+        if (uri == null || bytes == null) {
+            deferred?.complete(false)
+            return
+        }
+        val ok = runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return@runCatching false
+            true
+        }.getOrDefault(false)
+        deferred?.complete(ok)
     }
 
     internal fun currentActivity(): Activity? = activityRef?.get()
@@ -131,11 +188,12 @@ actual object PlatformBridge {
     }
 
     actual suspend fun exportTextFile(defaultFileName: String, content: String): Boolean {
-        return runCatching {
-            val out = File(AndroidPlatformHost.requireContext().getExternalFilesDir(null) ?: defaultVaultDir(), defaultFileName)
-            out.writeText(content, Charsets.UTF_8)
-            true
-        }.getOrDefault(false)
+        val mime = ContentAddressedStore.guessMimeType(defaultFileName)
+        return AndroidPlatformHost.requestCreateDocument(
+            fileName = defaultFileName,
+            mimeType = mime,
+            bytes = content.toByteArray(Charsets.UTF_8),
+        )
     }
 
     actual fun detectSystemAccentColorArgb(): Int? {
@@ -164,6 +222,7 @@ actual object PlatformBridge {
         runCatching {
             val act = AndroidPlatformHost.currentActivity() ?: return
             act.runOnUiThread {
+                AndroidPlatformHost.notifySystemBarsTheme(isDark)
                 val w = act.window
                 @Suppress("DEPRECATION")
                 w.statusBarColor = Color.TRANSPARENT
@@ -182,11 +241,14 @@ actual object PlatformBridge {
 
     actual fun extractPdfText(pdfBytes: ByteArray): String = ""
 
-    actual suspend fun exportBinaryFile(defaultFileName: String, bytes: ByteArray): Boolean = runCatching {
-        val out = File(AndroidPlatformHost.requireContext().getExternalFilesDir(null) ?: defaultVaultDir(), defaultFileName)
-        out.writeBytes(bytes)
-        true
-    }.getOrDefault(false)
+    actual suspend fun exportBinaryFile(defaultFileName: String, bytes: ByteArray): Boolean {
+        val mime = ContentAddressedStore.guessMimeType(defaultFileName)
+        return AndroidPlatformHost.requestCreateDocument(
+            fileName = defaultFileName,
+            mimeType = mime,
+            bytes = bytes,
+        )
+    }
 
     actual suspend fun exportFolioPdf(
         title: String,

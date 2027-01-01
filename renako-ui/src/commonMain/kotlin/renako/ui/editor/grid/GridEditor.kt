@@ -306,21 +306,88 @@ fun GridEditor(
                 }
             },
     ) {
-        // 1. GridCraft-style Formula & Data Source Toolbar (Mochi components)
+        // 1. Unified Folio-style flat 40.dp Mochi Toolbar (matches FolioEditor & CanvasEditor 1-to-1!)
+        val anchorStyle = document.cellStyles[selectedAddress] ?: CellStyle()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(40.dp)
                 .background(headerBg)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GridToolBtn("undo-2", "", if (undoStack.isNotEmpty()) fg else fgMuted.copy(0.35f), false, accent) {
+                if (undoStack.isNotEmpty()) {
+                    redoStack.add(curDoc)
+                    onUpdateDocument(undoStack.removeAt(undoStack.lastIndex))
+                }
+            }
+            GridToolBtn("redo-2", "", if (redoStack.isNotEmpty()) fg else fgMuted.copy(0.35f), false, accent) {
+                if (redoStack.isNotEmpty()) {
+                    undoStack.add(curDoc)
+                    onUpdateDocument(redoStack.removeAt(redoStack.lastIndex))
+                }
+            }
+
+            Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(18.dp).background(gridLine))
+
+            GridToolBtn("bold", "加粗", if (anchorStyle.bold) accent else fg, anchorStyle.bold, accent) {
+                applyStyleToSelection { it.copy(bold = !anchorStyle.bold) }
+            }
+            listOf(
+                Triple("LEFT", "align-left", "左对齐"),
+                Triple("CENTER", "align-center", "居中"),
+                Triple("RIGHT", "align-right", "右对齐"),
+            ).forEach { (al, iconName, tip) ->
+                val active = anchorStyle.align == al
+                MochiTooltip(tip) {
+                    GridToolBtn(iconName, "", if (active) accent else fg, active, accent) {
+                        applyStyleToSelection { it.copy(align = if (active) "AUTO" else al) }
+                    }
+                }
+            }
+
+            Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(18.dp).background(gridLine))
+
+            listOf<String?>(null, "#FEF3C7", "#DCFCE7", "#DBEAFE", "#FCE7F3").forEach { hex ->
+                val swatch = if (hex == null) bg else Color((0xFF000000L or hex.removePrefix("#").toLong(16)).toInt())
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(swatch)
+                        .border(if (anchorStyle.bgHex == hex) 1.5.dp else 1.dp, if (anchorStyle.bgHex == hex) accent else gridLine, RoundedCornerShape(4.dp))
+                        .clickable { applyStyleToSelection { it.copy(bgHex = hex) } },
+                )
+            }
+
+            Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(18.dp).background(gridLine))
+
+            GridToolBtn("bar-chart-2", "图表", accent, false, accent) { showChartDialog = true }
+            GridToolBtn("database", "数据源", accent, false, accent) { showDataSourceDialog = true }
+            GridToolBtn("list-plus", "+10 行", fg, false, accent) { onResize(document.rowCount + 10, document.colCount) }
+            GridToolBtn("columns-2", "+2 列", fg, false, accent) { onResize(document.rowCount, document.colCount + 2) }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(gridLine))
+
+        // 1b. Sleek single-line Formula Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .background(bg)
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .widthIn(min = 60.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .widthIn(min = 52.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .background(palette.surfaceContainerHigh)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 BasicText(
@@ -328,16 +395,13 @@ fun GridEditor(
                     style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = fg),
                 )
             }
-
             BasicText("fx", style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = accent))
-
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(bg)
-                    .border(1.dp, gridLine, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(headerBg.copy(alpha = 0.6f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 BasicTextField(
                     value = formulaInput,
@@ -351,113 +415,8 @@ fun GridEditor(
                     modifier = Modifier.fillMaxWidth().focusRequester(formulaFocus),
                 )
             }
-
-            MochiButton(onClick = { showChartDialog = true }, style = MochiButtonStyle.Tonal) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    MochiLucideIcon(name = "bar-chart-2", size = 13.dp, tint = palette.onSecondaryContainer)
-                    BasicText("图表", style = textStyles.labelMedium.copy(color = palette.onSecondaryContainer))
-                }
-            }
-            MochiButton(onClick = { showDataSourceDialog = true }, style = MochiButtonStyle.Tonal) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    MochiLucideIcon(name = "database", size = 13.dp, tint = palette.onSecondaryContainer)
-                    BasicText("数据源", style = textStyles.labelMedium.copy(color = palette.onSecondaryContainer))
-                }
-            }
-            MochiTooltip("+10 行") {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .border(1.dp, gridLine, RoundedCornerShape(6.dp))
-                        .clickable { onResize(document.rowCount + 10, document.colCount) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MochiLucideIcon(name = "list-plus", size = 14.dp, tint = fgMuted, contentDescription = "+10 行")
-                }
-            }
-            MochiTooltip("+2 列") {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .border(1.dp, gridLine, RoundedCornerShape(6.dp))
-                        .clickable { onResize(document.rowCount, document.colCount + 2) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MochiLucideIcon(name = "columns-2", size = 14.dp, tint = fgMuted, contentDescription = "+2 列")
-                }
-            }
         }
-
-        // 1b. Compact Cell Formatting & Undo/Redo Strip
-        val anchorStyle = document.cellStyles[selectedAddress] ?: CellStyle()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerBg)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .clickable(enabled = undoStack.isNotEmpty()) {
-                        redoStack.add(curDoc)
-                        onUpdateDocument(undoStack.removeAt(undoStack.lastIndex))
-                    }
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            ) {
-                BasicText("撤销", style = TextStyle(fontSize = 11.sp, color = if (undoStack.isNotEmpty()) fg else fgMuted.copy(0.4f)))
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .clickable(enabled = redoStack.isNotEmpty()) {
-                        undoStack.add(curDoc)
-                        onUpdateDocument(redoStack.removeAt(redoStack.lastIndex))
-                    }
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            ) {
-                BasicText("重做", style = TextStyle(fontSize = 11.sp, color = if (redoStack.isNotEmpty()) fg else fgMuted.copy(0.4f)))
-            }
-            Box(Modifier.width(1.dp).height(14.dp).background(gridLine))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(if (anchorStyle.bold) accent.copy(0.16f) else Color.Transparent)
-                    .clickable { applyStyleToSelection { it.copy(bold = !anchorStyle.bold) } }
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-            ) {
-                BasicText("B", style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (anchorStyle.bold) accent else fg))
-            }
-            listOf("LEFT" to "左", "CENTER" to "中", "RIGHT" to "右").forEach { (al, lbl) ->
-                val active = anchorStyle.align == al
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (active) accent.copy(0.16f) else Color.Transparent)
-                        .clickable { applyStyleToSelection { it.copy(align = if (active) "AUTO" else al) } }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                ) {
-                    BasicText(lbl, style = TextStyle(fontSize = 11.sp, color = if (active) accent else fgMuted))
-                }
-            }
-            Box(Modifier.width(1.dp).height(14.dp).background(gridLine))
-            listOf<String?>(null, "#FEF3C7", "#DCFCE7", "#DBEAFE", "#FCE7F3").forEach { hex ->
-                val swatch = if (hex == null) bg else Color((0xFF000000L or hex.removePrefix("#").toLong(16)).toInt())
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(swatch)
-                        .border(if (anchorStyle.bgHex == hex) 1.5.dp else 0.8.dp, if (anchorStyle.bgHex == hex) accent else gridLine, RoundedCornerShape(4.dp))
-                        .clickable { applyStyleToSelection { it.copy(bgHex = hex) } },
-                )
-            }
-        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(gridLine))
 
         // 2. Formula Precedent Source Trace Bar (shows colored data origins for active formula!)
         if (precedents.isNotEmpty()) {
@@ -1024,6 +983,31 @@ fun GridEditor(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GridToolBtn(
+    icon: String,
+    label: String,
+    tint: Color,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) accent.copy(alpha = 0.15f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (label.isEmpty()) 6.dp else 7.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MochiLucideIcon(name = icon, size = 14.dp, tint = tint)
+        if (label.isNotEmpty()) {
+            BasicText(label, style = TextStyle(fontSize = 12.sp, color = tint.copy(alpha = 0.92f)))
         }
     }
 }

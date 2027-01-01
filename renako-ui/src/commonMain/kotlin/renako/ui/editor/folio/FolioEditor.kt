@@ -110,6 +110,63 @@ import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.theme.MochiTheme
 import kotlin.math.roundToInt
 
+private sealed class DetectedFolioLink {
+    data class WebUrl(val url: String, val label: String) : DetectedFolioLink()
+    data class Wikilink(val target: String, val display: String) : DetectedFolioLink()
+}
+
+private val folioLinkScanRegex = Regex(
+    """(!?\[\[[^\]]+\]\]|<https?://[^>\s\n]+>|(?<!!)\[[^\]\n]+\]\([^)\n]+\)|https?://[^\s<>()\[\]"']+)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun normalizeExternalUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) || trimmed.startsWith("mailto:", true)) {
+        trimmed
+    } else "https://$trimmed"
+}
+
+private fun findLinkAtOffset(text: String, offset: Int): DetectedFolioLink? {
+    if (text.isEmpty() || offset < 0 || offset > text.length) return null
+    val lineStart = text.lastIndexOf('\n', (offset - 1).coerceAtLeast(0)).let { if (it == -1) 0 else it + 1 }
+    val lineEnd = text.indexOf('\n', offset.coerceAtMost(text.length)).let { if (it == -1) text.length else it }
+    val line = text.substring(lineStart, lineEnd)
+    val localOffset = (offset - lineStart).coerceIn(0, line.length)
+
+    for (m in folioLinkScanRegex.findAll(line)) {
+        if (localOffset in m.range.first..(m.range.last + 1)) {
+            val tok = m.value
+            return when {
+                tok.startsWith("![[") && tok.endsWith("]]") -> {
+                    val inner = tok.removeSurrounding("![[", "]]")
+                    DetectedFolioLink.Wikilink(target = inner, display = inner.substringBefore("|").trim())
+                }
+                tok.startsWith("[[") && tok.endsWith("]]") -> {
+                    val inner = tok.removeSurrounding("[[", "]]")
+                    DetectedFolioLink.Wikilink(target = inner, display = inner.substringBefore("|").trim())
+                }
+                tok.startsWith("<http", true) && tok.endsWith(">") -> {
+                    val url = tok.substring(1, tok.length - 1).trim()
+                    DetectedFolioLink.WebUrl(url = url, label = url)
+                }
+                tok.startsWith("[") && tok.contains("](") && tok.endsWith(")") -> {
+                    val split = tok.indexOf("](")
+                    val label = tok.substring(1, split)
+                    val url = tok.substring(split + 2, tok.length - 1).trim()
+                    if (url.isNotEmpty()) DetectedFolioLink.WebUrl(url = normalizeExternalUrl(url), label = label.ifBlank { url }) else null
+                }
+                tok.startsWith("http://", true) || tok.startsWith("https://", true) -> {
+                    val clean = tok.trimEnd('.', ',', ';', ')', ']', '。', '，')
+                    DetectedFolioLink.WebUrl(url = clean, label = clean)
+                }
+                else -> null
+            }
+        }
+    }
+    return null
+}
+
 private enum class FolioViewMode(val label: String) {
     LIVE("流式编辑"),
     PREVIEW("阅读模式"),
@@ -391,6 +448,8 @@ fun FolioEditor(
     onExportPdf: () -> Unit = {},
     onPasteClipboardImage: () -> String? = { null },
     allNotes: List<NoteSummary> = emptyList(),
+    backlinks: List<Pair<NoteSummary, String>> = emptyList(),
+    onOpenNoteById: (String) -> Unit = {},
     onResolveEmbedGrid: (String) -> GridDocument? = { null },
     onResolveEmbedCanvas: (String) -> ExcalidrawDocument? = { null },
     isCompactMobile: Boolean = false,
@@ -589,6 +648,64 @@ fun FolioEditor(
             Box(Modifier.fillMaxWidth().height(1.dp).background(borderCol))
         }
 
+        // Active Link Quick Action Strip (1-click open for URL / Wikilink under cursor in Live Preview & Source!)
+        val activeCursorLink = remember(markdown, globalCursorOffset, viewMode) {
+            if (viewMode == FolioViewMode.PREVIEW) null
+            else findLinkAtOffset(markdown, globalCursorOffset)
+        }
+        if (activeCursorLink != null && wikiQuery == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(surface)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when (activeCursorLink) {
+                    is DetectedFolioLink.WebUrl -> {
+                        MochiLucideIcon(name = "external-link", size = 13.dp, tint = accent)
+                        BasicText(
+                            text = activeCursorLink.url,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(fontSize = 12.sp, color = fgMuted),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .clickable { PlatformBridge.openUrl(activeCursorLink.url) }
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        ) {
+                            BasicText("打开链接", style = TextStyle(fontSize = 12.sp, color = accent, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                    is DetectedFolioLink.Wikilink -> {
+                        MochiLucideIcon(name = "link", size = 13.dp, tint = accent)
+                        BasicText(
+                            text = "双向链接：[[${activeCursorLink.display}]]",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(fontSize = 12.sp, color = fgMuted),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accent.copy(alpha = 0.14f))
+                                .clickable { onWikilinkClick(activeCursorLink.target) }
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                        ) {
+                            BasicText("跳转笔记", style = TextStyle(fontSize = 12.sp, color = accent, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(borderCol))
+        }
+
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (viewMode) {
                 FolioViewMode.LIVE -> {
@@ -600,6 +717,8 @@ fun FolioEditor(
                         contentFontFamily = contentFontFamily,
                         zoomScale = zoomScale,
                         allNotes = allNotes,
+                        backlinks = backlinks,
+                        onOpenNoteById = onOpenNoteById,
                         onResolveEmbedGrid = onResolveEmbedGrid,
                         onResolveEmbedCanvas = onResolveEmbedCanvas,
                         jumpToLineRequest = jumpToLineRequest,
@@ -623,6 +742,8 @@ fun FolioEditor(
                             readerPanX = nextPanX
                         },
                         allNotes = allNotes,
+                        backlinks = backlinks,
+                        onOpenNoteById = onOpenNoteById,
                         onResolveEmbedGrid = onResolveEmbedGrid,
                         onResolveEmbedCanvas = onResolveEmbedCanvas,
                         jumpToLineRequest = jumpToLineRequest,
@@ -723,6 +844,8 @@ private fun ObsidianInlineFlowDocument(
     contentFontFamily: FontFamily,
     zoomScale: Float,
     allNotes: List<NoteSummary>,
+    backlinks: List<Pair<NoteSummary, String>>,
+    onOpenNoteById: (String) -> Unit,
     onResolveEmbedGrid: (String) -> GridDocument?,
     onResolveEmbedCanvas: (String) -> ExcalidrawDocument?,
     jumpToLineRequest: Pair<Int, Long>?,
@@ -845,6 +968,39 @@ private fun ObsidianInlineFlowDocument(
                                 .fillMaxWidth()
                                 .bringIntoViewRequester(bringIntoView)
                                 .focusRequester(requester)
+                                .pointerInput(noteId, segIdx, seg.raw) {
+                                    awaitPointerEventScope {
+                                        var downPos = Offset.Zero
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull() ?: continue
+                                            when (ev.type) {
+                                                PointerEventType.Press -> downPos = ch.position
+                                                PointerEventType.Release -> {
+                                                    val dist = kotlin.math.hypot(ch.position.x - downPos.x, ch.position.y - downPos.y)
+                                                    val layout = textLayout
+                                                    if (dist < 10f && layout != null) {
+                                                        val tOff = layout.getOffsetForPosition(ch.position)
+                                                        val origOff = transformation.lastOffsetMapping
+                                                            .transformedToOriginal(tOff)
+                                                            .coerceIn(0, tfv.text.length)
+                                                        val link = findLinkAtOffset(tfv.text, origOff)
+                                                        val ctrlClick = ev.keyboardModifiers.isPointerCtrlPressed
+                                                        val alreadyEditingThisLink = activeSegIdx == segIdx &&
+                                                            findLinkAtOffset(tfv.text, tfv.selection.start) == link
+                                                        if (link != null && (ctrlClick || !alreadyEditingThisLink)) {
+                                                            when (link) {
+                                                                is DetectedFolioLink.WebUrl -> PlatformBridge.openUrl(link.url)
+                                                                is DetectedFolioLink.Wikilink -> onWikilinkClick(link.target)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
+                                    }
+                                }
                                 .onFocusChanged { f ->
                                     if (f.isFocused) {
                                         activeSegIdx = segIdx
@@ -1074,6 +1230,80 @@ private fun ObsidianInlineFlowDocument(
                     }
                 }
             }
+            if (backlinks.isNotEmpty()) {
+                FolioBacklinksFooter(
+                    backlinks = backlinks,
+                    fg = fg,
+                    fgMuted = fgMuted,
+                    accent = accent,
+                    surface = surface,
+                    borderCol = borderCol,
+                    onOpenNoteById = onOpenNoteById,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolioBacklinksFooter(
+    backlinks: List<Pair<NoteSummary, String>>,
+    fg: Color,
+    fgMuted: Color,
+    accent: Color,
+    surface: Color,
+    borderCol: Color,
+    onOpenNoteById: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(true) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(surface)
+            .border(1.dp, borderCol, RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MochiLucideIcon(name = if (expanded) "chevron-down" else "chevron-right", size = 14.dp, tint = fgMuted)
+            MochiLucideIcon(name = "link-2", size = 14.dp, tint = accent)
+            BasicText(
+                text = "反向链接 (${backlinks.size})",
+                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fg),
+            )
+        }
+        if (expanded) {
+            backlinks.forEach { (srcNote, snippet) ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onOpenNoteById(srcNote.meta.id) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    BasicText(
+                        text = srcNote.meta.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = accent),
+                    )
+                    BasicText(
+                        text = snippet,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontSize = 12.sp, color = fgMuted),
+                    )
+                }
+            }
         }
     }
 }
@@ -1168,6 +1398,8 @@ private fun RenderedDocumentPane(
     panX: Float,
     onZoomPanChange: (Float, Float) -> Unit,
     allNotes: List<NoteSummary>,
+    backlinks: List<Pair<NoteSummary, String>>,
+    onOpenNoteById: (String) -> Unit,
     onResolveEmbedGrid: (String) -> GridDocument?,
     onResolveEmbedCanvas: (String) -> ExcalidrawDocument?,
     jumpToLineRequest: Pair<Int, Long>?,
@@ -1332,6 +1564,19 @@ private fun RenderedDocumentPane(
                     is MarkdownBlock.Table -> FolioTableCard(block.headers, block.rows, fg, accent, codeBg, borderCol, contentFontFamily, onWikilinkClick)
                     is MarkdownBlock.ImageEmbed -> FolioImageEmbedView(block.alt, block.target, block.blobSha256, cas, fgMuted, surface, borderCol)
                     is MarkdownBlock.Divider -> Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(borderCol))
+                }
+            }
+            if (backlinks.isNotEmpty()) {
+                item(key = "folio-backlinks-footer") {
+                    FolioBacklinksFooter(
+                        backlinks = backlinks,
+                        fg = fg,
+                        fgMuted = fgMuted,
+                        accent = accent,
+                        surface = surface,
+                        borderCol = borderCol,
+                        onOpenNoteById = onOpenNoteById,
+                    )
                 }
             }
         }
@@ -1548,7 +1793,7 @@ internal fun RichInlineText(
     val argb = fg.toArgb()
     val tokenRegex = remember {
         Regex(
-            "(<https?://[^>\\s\\n]+>|\\[[^\\]\\n]+\\]\\([^)\\n]+\\)|<u>[^<\\n]+</u>|\\*\\*\\*[^*]+\\*\\*\\*|\\*\\*[^*]+\\*\\*|==[^=]+==|~~[^~]+~~|(?<!~)~[^~\\s\\n]+~(?!~)|\\^[^^\\s\\n]+\\^|`[^`]+`|\\[\\[[^\\]]+\\]\\]|\\$[^$\\n]+\\$|\\*[^*]+\\*)",
+            "(<https?://[^>\\s\\n]+>|\\[[^\\]\\n]+\\]\\([^)\\n]+\\)|https?://[^\\s<>()\\[\\]\"']+|<u>[^<\\n]+</u>|\\*\\*\\*[^*]+\\*\\*\\*|\\*\\*[^*]+\\*\\*|==[^=]+==|~~[^~]+~~|(?<!~)~[^~\\s\\n]+~(?!~)|\\^[^^\\s\\n]+\\^|`[^`]+`|\\[\\[[^\\]]+\\]\\]|\\$[^$\\n]+\\$|\\*[^*]+\\*)",
             RegexOption.IGNORE_CASE,
         )
     }
@@ -1569,7 +1814,7 @@ internal fun RichInlineText(
                             styles = TextLinkStyles(
                                 style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)
                             ),
-                            linkInteractionListener = { PlatformBridge.openUrl(url) },
+                            linkInteractionListener = { PlatformBridge.openUrl(normalizeExternalUrl(url)) },
                         )
                     )
                     append(url)
@@ -1585,11 +1830,27 @@ internal fun RichInlineText(
                             styles = TextLinkStyles(
                                 style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)
                             ),
-                            linkInteractionListener = { PlatformBridge.openUrl(url) },
+                            linkInteractionListener = { PlatformBridge.openUrl(normalizeExternalUrl(url)) },
                         )
                     )
                     append(label)
                     pop()
+                }
+                token.startsWith("http://", true) || token.startsWith("https://", true) -> {
+                    val clean = token.trimEnd('.', ',', ';', ')', ']', '。', '，')
+                    val trailing = token.removePrefix(clean)
+                    pushLink(
+                        LinkAnnotation.Clickable(
+                            tag = "url",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)
+                            ),
+                            linkInteractionListener = { PlatformBridge.openUrl(clean) },
+                        )
+                    )
+                    append(clean)
+                    pop()
+                    if (trailing.isNotEmpty()) append(trailing)
                 }
                 token.startsWith("<u>", true) && token.endsWith("</u>", true) ->
                     withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) { append(token.substring(3, token.length - 4)) }

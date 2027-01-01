@@ -105,6 +105,7 @@ fun SettingsDialog(
     onOpenSyncSettings: () -> Unit,
     onExportVaultZip: () -> Unit = {},
     onPurgeOrphanCas: () -> Unit = {},
+    onResetLocalAppData: () -> Unit = {},
     onMcpSettingsChange: (enabled: Boolean, port: Int) -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
@@ -355,6 +356,12 @@ fun SettingsDialog(
                                     subtitle = "扫描并删除未被任何笔记引用的本地与远端冗余附件",
                                     chevron = true,
                                     onClick = { onPurgeOrphanCas() },
+                                )
+                                MochiListRow(
+                                    title = "清空本地所有数据（重置应用）",
+                                    subtitle = "删除本地全部笔记、附件、历史记录、同步配置与界面设置并恢复初始状态",
+                                    chevron = true,
+                                    onClick = { onResetLocalAppData() },
                                 )
                             }
                         }

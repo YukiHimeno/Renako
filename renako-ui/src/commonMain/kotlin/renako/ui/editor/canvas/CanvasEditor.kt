@@ -9,8 +9,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,11 +17,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -35,10 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -57,6 +57,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -101,7 +102,8 @@ private enum class ExcaliTool(val icon: String, val shortLabel: String) {
     PEN("pencil", "画笔"),
     HIGHLIGHTER("highlighter", "荧光笔"),
     TEXT("type", "文字"),
-    ERASER("eraser", "橡皮"),
+    ERASER("eraser", "整笔橡皮"),
+    PIXEL_ERASER("circle-dashed", "像素橡皮"),
 }
 
 private val excaliPalette = listOf(
@@ -144,7 +146,23 @@ fun CanvasEditor(
 
     var activeTool by remember { mutableStateOf(ExcaliTool.SELECT) }
     var activeColorHex by remember { mutableStateOf(if (isDark) "#f3f4f6" else "#1e1e1e") }
-    var strokeWidth by remember { mutableStateOf(2.5) }
+    // Independent persisted stroke widths per tool — switching tools NEVER resets your chosen width!
+    val toolStrokeWidths = remember {
+        mutableStateMapOf(
+            ExcaliTool.PEN to 2.5,
+            ExcaliTool.HIGHLIGHTER to 14.0,
+            ExcaliTool.PIXEL_ERASER to 16.0,
+            ExcaliTool.RECT to 2.5,
+            ExcaliTool.DIAMOND to 2.5,
+            ExcaliTool.ELLIPSE to 2.5,
+            ExcaliTool.ARROW to 2.5,
+        )
+    }
+    val strokeWidth = toolStrokeWidths[activeTool] ?: 2.5
+    fun setCurrentToolStrokeWidth(next: Double) {
+        toolStrokeWidths[activeTool] = next
+    }
+    var pixelEraserCursorWorld by remember(noteId) { mutableStateOf<Offset?>(null) }
     var roughness by remember { mutableStateOf(1) } // 0 = clean, 1 = artist, 2 = cartoonist
     var panOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
     var zoom by remember(noteId) { mutableStateOf(1f) }
@@ -194,22 +212,58 @@ fun CanvasEditor(
         activeColorHex = el.strokeColor
     }
 
-    // Async PDF page bitmap cache & CAS image element bitmap cache
-    val renderedPdfCache = remember { mutableStateMapOf<String, ImageBitmap>() }
-    val renderedImageCache = remember { mutableStateMapOf<String, ImageBitmap>() }
-    LaunchedEffect(document.renakoPdfPages) {
+    // Viewport-culled LRU PDF page bitmap cache (max 8 pages in GPU memory at once -> zero PDF lag!)
+    var viewportPx by remember(noteId) { mutableStateOf(IntSize(1280, 800)) }
+    val renderedPdfCache = remember(noteId) { mutableStateMapOf<String, ImageBitmap>() }
+    val renderedImageCache = remember(noteId) { mutableStateMapOf<String, ImageBitmap>() }
+    val pdfRenderOrder = remember(noteId) { ArrayDeque<String>() }
+
+    // Compute visible PDF pages (+ 1 page vertical preload buffer) using quantized pan/zoom bucket
+    val panBucketX = (panOffset.x / 180f).roundToInt()
+    val panBucketY = (panOffset.y / 180f).roundToInt()
+    val zoomBucket = (zoom * 4f).roundToInt()
+    val visiblePdfPages = remember(document.renakoPdfPages, panBucketX, panBucketY, zoomBucket, viewportPx) {
+        if (document.renakoPdfPages.isEmpty()) emptyList()
+        else {
+            val z = zoom.coerceAtLeast(0.1f)
+            val visL = (-panOffset.x) / z - 300f
+            val visT = (-panOffset.y) / z - 600f
+            val visR = (viewportPx.width - panOffset.x) / z + 300f
+            val visB = (viewportPx.height - panOffset.y) / z + 600f
+            document.renakoPdfPages.filter { p ->
+                p.x + p.width >= visL && p.x <= visR && p.y + p.height >= visT && p.y <= visB
+            }
+        }
+    }
+
+    LaunchedEffect(visiblePdfPages.map { "${it.pdfBlobSha256}:${it.pageIndex}" }) {
+        if (visiblePdfPages.isEmpty()) return@LaunchedEffect
         withContext(Dispatchers.IO) {
-            for (page in document.renakoPdfPages) {
+            val pdfBytesCache = HashMap<String, ByteArray>()
+            for (page in visiblePdfPages) {
                 val key = "${page.pdfBlobSha256}:${page.pageIndex}"
                 if (renderedPdfCache.containsKey(key)) continue
-                val bytes = cas.getBytes(page.pdfBlobSha256) ?: continue
-                PlatformBridge.renderPdfPage(bytes, page.pageIndex, dpi = 140f)?.let {
-                    renderedPdfCache[key] = it.bitmap
+                val bytes = pdfBytesCache.getOrPut(page.pdfBlobSha256) {
+                    cas.getBytes(page.pdfBlobSha256) ?: ByteArray(0)
+                }
+                if (bytes.isEmpty()) continue
+                PlatformBridge.renderPdfPage(bytes, page.pageIndex, dpi = 108f)?.let { rendered ->
+                    withContext(Dispatchers.Main) {
+                        renderedPdfCache[key] = rendered.bitmap
+                        pdfRenderOrder.remove(key)
+                        pdfRenderOrder.addLast(key)
+                        while (pdfRenderOrder.size > 8) {
+                            val evict = pdfRenderOrder.removeFirst()
+                            if (visiblePdfPages.none { "${it.pdfBlobSha256}:${it.pageIndex}" == evict }) {
+                                renderedPdfCache.remove(evict)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    LaunchedEffect(document.elements) {
+    LaunchedEffect(document.elements.count { !it.isDeleted && it.type == "image" }) {
         val imageFileIds = document.elements
             .filter { !it.isDeleted && it.type == "image" && !it.fileId.isNullOrBlank() }
             .mapNotNull { it.fileId }
@@ -220,42 +274,200 @@ fun CanvasEditor(
                     if (renderedImageCache.containsKey(hash)) continue
                     val bytes = cas.getBytes(hash) ?: continue
                     PlatformBridge.decodeImageBitmap(bytes)?.let { bmp ->
-                        renderedImageCache[hash] = bmp
+                        withContext(Dispatchers.Main) { renderedImageCache[hash] = bmp }
                     }
                 }
             }
         }
     }
 
-    // Draggable floating toolbar offsets (resettable by double-clicking their grip handle)
-    var toolBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
-    var fileBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
-    var styleBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
-    var zoomBarOffset by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var showStrokePopover by remember(noteId) { mutableStateOf(false) }
 
     // Memoized variable-width ink Path cache: elId -> (pointsCount * 31 + strokeBits, Path)
     val inkPathCache = remember(noteId) { HashMap<String, Pair<Int, Path>>() }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize().background(canvasBg).clipToBounds()) {
-        val maxW = constraints.maxWidth.toFloat().coerceAtLeast(320f)
-        val maxH = constraints.maxHeight.toFloat().coerceAtLeast(320f)
-        fun clampToolBar(o: Offset): Offset = Offset(
-            o.x.coerceIn(-(maxW * 0.36f), maxW * 0.36f),
-            o.y.coerceIn(0f, (maxH - 76f).coerceAtLeast(0f)),
-        )
-        fun clampFileBar(o: Offset): Offset = Offset(
-            o.x.coerceIn(-(maxW - 240f).coerceAtLeast(0f), 0f),
-            o.y.coerceIn(0f, (maxH - 76f).coerceAtLeast(0f)),
-        )
-        fun clampStyleBar(o: Offset): Offset = Offset(
-            o.x.coerceIn(0f, (maxW - 140f).coerceAtLeast(0f)),
-            o.y.coerceIn(-(maxH * 0.34f), maxH * 0.34f),
-        )
-        fun clampZoomBar(o: Offset): Offset = Offset(
-            o.x.coerceIn(0f, (maxW - 340f).coerceAtLeast(0f)),
-            o.y.coerceIn(-(maxH - 76f).coerceAtLeast(0f), 0f),
-        )
-        // 1. Full-bleed infinite Excalidraw + HandNote Ink Canvas
+    Column(modifier = modifier.fillMaxSize().background(canvasBg)) {
+        // 1. Unified Folio-style flat 40.dp Mochi Toolbar (identical visual language to FolioEditor!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(panelBg)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExcaliTool.entries.forEach { tool ->
+                val active = activeTool == tool
+                MochiTooltip(tool.shortLabel) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable { activeTool = tool }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MochiLucideIcon(
+                            name = tool.icon,
+                            size = 15.dp,
+                            tint = if (active) accent else fg,
+                        )
+                    }
+                }
+            }
+
+            Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp).background(panelBorder))
+
+            // Color picker well + quick swatches
+            MochiColorWell(
+                color = parseHexColor(activeColorHex),
+                onColorChange = { c ->
+                    val hex = "#%06X".format(c.toArgb() and 0xFFFFFF)
+                    activeColorHex = hex
+                    if (selectedIds.isNotEmpty()) {
+                        commitDoc(document.copy(elements = document.elements.map { el ->
+                            if (el.id in selectedIds) el.copy(strokeColor = hex) else el
+                        }))
+                    }
+                },
+                title = "画笔颜色",
+            )
+            excaliPalette.forEach { hex ->
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(parseHexColor(hex))
+                        .border(
+                            width = if (activeColorHex == hex) 2.dp else 1.dp,
+                            color = if (activeColorHex == hex) accent else panelBorder,
+                            shape = RoundedCornerShape(4.dp),
+                        )
+                        .clickable {
+                            activeColorHex = hex
+                            if (selectedIds.isNotEmpty()) {
+                                commitDoc(document.copy(elements = document.elements.map { el ->
+                                    if (el.id in selectedIds) el.copy(strokeColor = hex) else el
+                                }))
+                            }
+                        },
+                )
+            }
+
+            // Compact Stroke Width & Brush Options toggle
+            CanvasToolbarBtn(
+                icon = "sliders-horizontal",
+                label = "${"%.1f".format(strokeWidth)}px",
+                tint = if (showStrokePopover) accent else fg,
+                active = showStrokePopover,
+                accent = accent,
+            ) { showStrokePopover = !showStrokePopover }
+
+            CanvasToolbarBtn(
+                icon = "sparkles",
+                label = "规整",
+                tint = if (shapePenEnabled) accent else fg.copy(alpha = 0.78f),
+                active = shapePenEnabled,
+                accent = accent,
+            ) { shapePenEnabled = !shapePenEnabled }
+
+            CanvasToolbarBtn(
+                icon = "hand",
+                label = "防误触",
+                tint = if (palmRejectionEnabled) accent else fg.copy(alpha = 0.78f),
+                active = palmRejectionEnabled,
+                accent = accent,
+            ) { palmRejectionEnabled = !palmRejectionEnabled }
+
+            Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp).background(panelBorder))
+
+            // Undo / Redo / Zoom
+            CanvasToolbarBtn("undo-2", "", if (undoStack.isNotEmpty()) fg else fg.copy(alpha = 0.35f), false, accent) {
+                if (undoStack.isNotEmpty()) {
+                    redoStack.add(document)
+                    onDocumentChange(undoStack.removeAt(undoStack.lastIndex))
+                }
+            }
+            CanvasToolbarBtn("redo-2", "", if (redoStack.isNotEmpty()) fg else fg.copy(alpha = 0.35f), false, accent) {
+                if (redoStack.isNotEmpty()) {
+                    undoStack.add(document)
+                    onDocumentChange(redoStack.removeAt(redoStack.lastIndex))
+                }
+            }
+            CanvasToolbarBtn("zoom-out", "", fg, false, accent) { zoom = (zoom / 1.15f).coerceAtLeast(0.25f) }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { zoom = 1f; panOffset = Offset.Zero }
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+            ) {
+                BasicText("${(zoom * 100).toInt()}%", style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = fg))
+            }
+            CanvasToolbarBtn("zoom-in", "", fg, false, accent) { zoom = (zoom * 1.15f).coerceAtMost(4f) }
+
+            if (selectedIds.isNotEmpty()) {
+                Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp).background(panelBorder))
+                val selEl = selectedId?.let { id -> document.elements.firstOrNull { it.id == id } }
+                if (selEl != null && selEl.type == "text") {
+                    CanvasToolbarBtn("pencil", "编辑文字", accent, true, accent) { openTextEditorFor(selEl) }
+                }
+                val delLabel = if (selectedIds.size > 1) "删除(${selectedIds.size})" else "删除"
+                CanvasToolbarBtn("trash-2", delLabel, Color(0xFFE03131), false, accent) {
+                    val targets = selectedIds
+                    selectedIds = emptySet()
+                    commitDoc(document.copy(elements = document.elements.filterNot { it.id in targets }))
+                }
+            }
+
+            Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp).background(panelBorder))
+
+            // PDF & Excalidraw File Actions (matching FolioEditor's CompactToolBtn)
+            CanvasToolbarBtn("file-plus", "插入 PDF", accent, false, accent, onInsertPdf)
+            CanvasToolbarBtn("list-checks", "汇总批注", fg, false, accent, onSummarizeAnnotations)
+            CanvasToolbarBtn("upload", "导入", fg, false, accent, onImportExcalidraw)
+            CanvasToolbarBtn("download", "导出", fg, false, accent, onExportExcalidraw)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(panelBorder))
+
+        // Collapsible secondary stroke-options strip (zero floating occlusion)
+        if (showStrokePopover) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(panelBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    if (activeTool == ExcaliTool.PIXEL_ERASER) "橡皮半径 ${"%.1f".format(strokeWidth)}" else "线宽 ${"%.1f".format(strokeWidth)}",
+                    style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.75f)),
+                )
+                MochiSlider(
+                    value = strokeWidth.toFloat().coerceIn(1f, 36f),
+                    onValueChange = { setCurrentToolStrokeWidth(it.toDouble()) },
+                    valueRange = 1f..36f,
+                    modifier = Modifier.width(132.dp),
+                )
+                Box(Modifier.width(1.dp).height(16.dp).background(panelBorder))
+                BasicText("笔触风格", style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.75f)))
+                CanvasToolbarBtn("minus", "平滑", if (roughness == 0) accent else fg, roughness == 0, accent) { roughness = 0 }
+                CanvasToolbarBtn("pen-tool", "手绘", if (roughness == 1) accent else fg, roughness == 1, accent) { roughness = 1 }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(panelBorder))
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .onSizeChanged { viewportPx = it },
+        ) {
+        // 2. Full-bleed infinite Excalidraw + HandNote Ink Canvas
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -389,8 +601,18 @@ fun CanvasEditor(
                             }
                         }
 
-                        // Start ink stroke immediately on pen/highlighter down for zero-latency feel (unless palm-rejected)
-                        if (!palmPanMode && (curTool == ExcaliTool.PEN || curTool == ExcaliTool.HIGHLIGHTER)) {
+                        // Start ink stroke or pixel eraser immediately on down for zero-latency feel
+                        if (!palmPanMode && (curTool == ExcaliTool.PEN || curTool == ExcaliTool.HIGHLIGHTER || curTool == ExcaliTool.PIXEL_ERASER)) {
+                            if (curTool == ExcaliTool.PIXEL_ERASER) {
+                                undoStack.add(curDoc)
+                                if (undoStack.size > 40) undoStack.removeAt(0)
+                                redoStack.clear()
+                                val w0 = (startPx - curPan) / curZoom
+                                pixelEraserCursorWorld = w0
+                                InkStrokeEngine.pixelEraseElements(curDoc.elements, w0, curStrokeW.toFloat().coerceAtLeast(4f))?.let { updated ->
+                                    curOnDocChange(curDoc.copy(elements = updated))
+                                }
+                            }
                             beginSingleDrag()
                         }
 
@@ -496,22 +718,62 @@ fun CanvasEditor(
                                 }
                                 continue
                             }
+                            if (curTool == ExcaliTool.PIXEL_ERASER) {
+                                val radius = curStrokeW.toFloat().coerceAtLeast(4f)
+                                pixelEraserCursorWorld = world
+                                var latest = curDoc.elements
+                                var anyErased = false
+                                @OptIn(ExperimentalComposeUiApi::class)
+                                val hist = change.historical
+                                for (h in hist) {
+                                    val hw = (h.position - curPan) / curZoom
+                                    InkStrokeEngine.pixelEraseElements(latest, hw, radius)?.let {
+                                        latest = it
+                                        anyErased = true
+                                    }
+                                }
+                                InkStrokeEngine.pixelEraseElements(latest, world, radius)?.let {
+                                    latest = it
+                                    anyErased = true
+                                }
+                                if (anyErased) {
+                                    curOnDocChange(curDoc.copy(elements = latest))
+                                }
+                                continue
+                            }
                             val start = dragStartWorld ?: continue
                             val current = draftElement ?: continue
                             draftElement = when (current.type) {
                                 "freedraw" -> {
+                                    // High-frequency historical pointer sampling (120Hz/240Hz/480Hz digitizers)
+                                    val minStep = (0.25 / curZoom.toDouble()).coerceIn(0.12, 0.5)
+                                    val nextPts = current.points.toMutableList()
+                                    val nextPressures = current.pressures.toMutableList()
+                                    val p = change.pressure.toDouble().let { if (it > 0.0) it else 0.5 }
+
+                                    @OptIn(ExperimentalComposeUiApi::class)
+                                    val hist = change.historical
+                                    for (h in hist) {
+                                        val hw = (h.position - curPan) / curZoom
+                                        val hRelX = hw.x - current.x
+                                        val hRelY = hw.y - current.y
+                                        val last = nextPts.lastOrNull()
+                                        if (last == null || kotlin.math.hypot(hRelX - last[0], hRelY - last[1]) >= minStep) {
+                                            nextPts.add(listOf(hRelX, hRelY))
+                                            nextPressures.add(p)
+                                        }
+                                    }
+
                                     val relX = world.x - current.x
                                     val relY = world.y - current.y
-                                    val lastPt = current.points.lastOrNull()
-                                    val minStep = (0.75 / curZoom.toDouble()).coerceAtLeast(0.35)
-                                    val movedEnough = lastPt == null ||
-                                        kotlin.math.hypot(relX - lastPt[0], relY - lastPt[1]) >= minStep
-                                    if (movedEnough) {
-                                        val p = change.pressure.toDouble().let { if (it > 0.0) it else 0.5 }
-                                        current.copy(
-                                            points = current.points + listOf(listOf(relX, relY)),
-                                            pressures = current.pressures + p,
-                                        )
+                                    val lastPt = nextPts.lastOrNull()
+                                    if (lastPt == null || kotlin.math.hypot(relX - lastPt[0], relY - lastPt[1]) >= minStep) {
+                                        nextPts.add(listOf(relX, relY))
+                                        nextPressures.add(p)
+                                    }
+
+                                    if (nextPts.size != current.points.size) {
+                                        current.copy(points = nextPts, pressures = nextPressures)
                                     } else current
                                 }
                                 "arrow" -> current.copy(
@@ -530,6 +792,7 @@ fun CanvasEditor(
 
                         // Gesture ended
                         marqueeRect = null
+                        pixelEraserCursorWorld = null
                         if (!wasMultiTouch) {
                             val finalized = draftElement
                             if (finalized != null) {
@@ -621,10 +884,23 @@ fun CanvasEditor(
                 translate(panOffset.x, panOffset.y)
                 scale(zoom, zoom, pivot = Offset.Zero)
             }) {
-                // Render PDF pages underneath annotations
+                // Viewport world bounds for fast culling (prevents GPU texture stall on multi-page PDFs!)
+                val invZ = 1f / zoom.coerceAtLeast(0.1f)
+                val visLeft = (-panOffset.x) * invZ - 64f
+                val visTop = (-panOffset.y) * invZ - 64f
+                val visRight = (size.width - panOffset.x) * invZ + 64f
+                val visBottom = (size.height - panOffset.y) * invZ + 64f
+
+                // Layer 1: Render ONLY visible PDF pages underneath everything
                 document.renakoPdfPages.forEach { page ->
-                    val tl = Offset(page.x.toFloat(), page.y.toFloat())
-                    val sz = Size(page.width.toFloat(), page.height.toFloat())
+                    val px = page.x.toFloat()
+                    val py = page.y.toFloat()
+                    val pw = page.width.toFloat()
+                    val ph = page.height.toFloat()
+                    if (px + pw < visLeft || px > visRight || py + ph < visTop || py > visBottom) return@forEach
+
+                    val tl = Offset(px, py)
+                    val sz = Size(pw, ph)
                     drawRect(Color(0x18000000), topLeft = tl + Offset(4f, 6f), size = sz)
                     drawRect(Color.White, topLeft = tl, size = sz)
                     val bmp = renderedPdfCache["${page.pdfBlobSha256}:${page.pageIndex}"]
@@ -645,15 +921,19 @@ fun CanvasEditor(
                     drawRect(Color(0xFFCBD5E1), topLeft = tl, size = sz, style = Stroke(width = 1.2f))
                 }
 
-                // Render Excalidraw elements with Rough.js-style wobble
-                val all = buildList {
+                // Layer 2 & 3: Strict Z-Order -> Inserted Images ALWAYS render BELOW ink strokes & annotations!
+                val activeElements = buildList {
                     addAll(document.elements.filterNot { it.isDeleted })
                     draftElement?.let { add(it) }
                 }
-                all.forEach { el ->
+                val backgroundImages = activeElements.filter { it.type == "image" }
+                val foregroundElements = activeElements.filter { it.type != "image" }
+
+                fun drawIfVisible(el: ExcalidrawElement) {
+                    val b = InkStrokeEngine.computeElementBounds(el)
+                    if (b.right < visLeft || b.left > visRight || b.bottom < visTop || b.top > visBottom) return
                     drawExcalidrawElement(el, textMeasurer, inkPathCache, renderedImageCache)
                     if (el.id in selectedIds) {
-                        val b = InkStrokeEngine.computeElementBounds(el)
                         val pad = 6f
                         drawRect(
                             color = accent,
@@ -661,7 +941,6 @@ fun CanvasEditor(
                             size = Size(b.width + pad * 2, b.height + pad * 2),
                             style = Stroke(width = 1.5f / zoom, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))),
                         )
-                        // Draw 4 corner resize handles when single resizable element is selected
                         if (selectedIds.size == 1 && el.type != "freedraw" && el.type != "line" && el.type != "arrow") {
                             val hs = 8f / zoom
                             listOf(
@@ -676,255 +955,21 @@ fun CanvasEditor(
                         }
                     }
                 }
+
+                backgroundImages.forEach { drawIfVisible(it) }
+                foregroundElements.forEach { drawIfVisible(it) }
+
                 marqueeRect?.let { mr ->
                     drawRect(accent.copy(alpha = 0.12f), topLeft = mr.topLeft, size = mr.size)
                     drawRect(accent, topLeft = mr.topLeft, size = mr.size, style = Stroke(1.2f / zoom, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))))
                 }
-            }
-        }
-
-        // 2. Draggable Top-Center Tool Palette
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .offset { IntOffset(toolBarOffset.x.roundToInt(), toolBarOffset.y.roundToInt()) }
-                .padding(top = 14.dp)
-                .shadow(6.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
-                .background(panelBg)
-                .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        toolBarOffset = clampToolBar(toolBarOffset + dragAmount)
-                    }
-                }
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PanelDragGrip(
-                tint = fg.copy(alpha = 0.45f),
-                onDrag = { d -> toolBarOffset = clampToolBar(toolBarOffset + d) },
-                onReset = { toolBarOffset = Offset.Zero },
-            )
-            ExcaliTool.entries.forEach { tool ->
-                val active = activeTool == tool
-                MochiTooltip(tool.shortLabel) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .clickable {
-                                activeTool = tool
-                                if (tool == ExcaliTool.HIGHLIGHTER) {
-                                    activeColorHex = "#f08c00"
-                                    strokeWidth = 14.0
-                                } else if (tool == ExcaliTool.PEN && strokeWidth > 8.0) {
-                                    strokeWidth = 2.5
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MochiLucideIcon(
-                            name = tool.icon,
-                            size = 16.dp,
-                            tint = if (active) accent else fg,
-                        )
-                    }
+                pixelEraserCursorWorld?.let { center ->
+                    val r = strokeWidth.toFloat().coerceAtLeast(4f)
+                    drawCircle(color = Color(0x22E03131), radius = r, center = center)
+                    drawCircle(color = Color(0xFFE03131), radius = r, center = center, style = Stroke(1.4f / zoom))
                 }
             }
         }
-
-        // 3. Draggable Top-Right PDF & Excalidraw File Actions
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset { IntOffset(fileBarOffset.x.roundToInt(), fileBarOffset.y.roundToInt()) }
-                .padding(top = 14.dp, end = 14.dp)
-                .shadow(4.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
-                .background(panelBg)
-                .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        fileBarOffset = clampFileBar(fileBarOffset + dragAmount)
-                    }
-                }
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PanelDragGrip(
-                tint = fg.copy(alpha = 0.45f),
-                onDrag = { d -> fileBarOffset = clampFileBar(fileBarOffset + d) },
-                onReset = { fileBarOffset = Offset.Zero },
-            )
-            CanvasPillButton("插入 PDF", accent, palette.onPrimary, onInsertPdf)
-            CanvasPillButton("汇总批注", panelBg, accent, onSummarizeAnnotations)
-            CanvasPillButton("导入", panelBg, fg, onImportExcalidraw)
-            CanvasPillButton("导出", panelBg, fg, onExportExcalidraw)
-        }
-
-        // 4. Draggable Left Minimal Style Inspector (Color, Stroke, Roughness)
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset { IntOffset(styleBarOffset.x.roundToInt(), styleBarOffset.y.roundToInt()) }
-                .padding(start = 14.dp)
-                .shadow(4.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
-                .background(panelBg)
-                .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        styleBarOffset = clampStyleBar(styleBarOffset + dragAmount)
-                    }
-                }
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PanelDragGrip(
-                    tint = fg.copy(alpha = 0.45f),
-                    onDrag = { d -> styleBarOffset = clampStyleBar(styleBarOffset + d) },
-                    onReset = { styleBarOffset = Offset.Zero },
-                )
-                BasicText("样式", style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = fg.copy(alpha = 0.7f)))
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BasicText("颜色", style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.65f)))
-                MochiColorWell(
-                    color = parseHexColor(activeColorHex),
-                    onColorChange = { c ->
-                        val hex = "#%06X".format(c.toArgb() and 0xFFFFFF)
-                        activeColorHex = hex
-                        if (selectedIds.isNotEmpty()) {
-                            commitDoc(document.copy(elements = document.elements.map { el ->
-                                if (el.id in selectedIds) el.copy(strokeColor = hex) else el
-                            }))
-                        }
-                    },
-                    title = "画笔颜色",
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                excaliPalette.chunked(2).forEach { rowColors ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        rowColors.forEach { hex ->
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(parseHexColor(hex))
-                                    .border(
-                                        width = if (activeColorHex == hex) 2.dp else 1.dp,
-                                        color = if (activeColorHex == hex) accent else panelBorder,
-                                        shape = RoundedCornerShape(5.dp),
-                                    )
-                                    .clickable {
-                                        activeColorHex = hex
-                                        if (selectedIds.isNotEmpty()) {
-                                            commitDoc(document.copy(elements = document.elements.map { el ->
-                                                if (el.id in selectedIds) el.copy(strokeColor = hex) else el
-                                            }))
-                                        }
-                                    },
-                            )
-                        }
-                    }
-                }
-            }
-            BasicText("线宽 ${"%.1f".format(strokeWidth)}", style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.65f)))
-            MochiSlider(
-                value = strokeWidth.toFloat().coerceIn(1f, 20f),
-                onValueChange = { strokeWidth = it.toDouble() },
-                valueRange = 1f..20f,
-                modifier = Modifier.width(96.dp),
-            )
-            BasicText("手绘感", style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.65f)))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(0 to "平滑", 1 to "手绘").forEach { (r, lbl) ->
-                    CanvasPillButton(lbl, if (roughness == r) accent.copy(0.16f) else Color.Transparent, fg) {
-                        roughness = r
-                    }
-                }
-            }
-            BasicText("书写辅助", style = TextStyle(fontSize = 11.sp, color = fg.copy(alpha = 0.65f)))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CanvasPillButton("规整", if (shapePenEnabled) accent.copy(0.18f) else Color.Transparent, if (shapePenEnabled) accent else fg) {
-                    shapePenEnabled = !shapePenEnabled
-                }
-                CanvasPillButton("防误触", if (palmRejectionEnabled) accent.copy(0.18f) else Color.Transparent, if (palmRejectionEnabled) accent else fg) {
-                    palmRejectionEnabled = !palmRejectionEnabled
-                }
-            }
-        }
-
-        // 5. Draggable Bottom-Left Zoom & Undo/Redo Bar
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .offset { IntOffset(zoomBarOffset.x.roundToInt(), zoomBarOffset.y.roundToInt()) }
-                .padding(14.dp)
-                .shadow(4.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
-                .background(panelBg)
-                .border(1.dp, panelBorder, RoundedCornerShape(10.dp))
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        zoomBarOffset = clampZoomBar(zoomBarOffset + dragAmount)
-                    }
-                }
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PanelDragGrip(
-                tint = fg.copy(alpha = 0.45f),
-                onDrag = { d -> zoomBarOffset = clampZoomBar(zoomBarOffset + d) },
-                onReset = { zoomBarOffset = Offset.Zero },
-            )
-            CanvasPillButton("-", Color.Transparent, fg) { zoom = (zoom / 1.15f).coerceAtLeast(0.25f) }
-            CanvasPillButton("${(zoom * 100).toInt()}%", Color.Transparent, fg) { zoom = 1f; panOffset = Offset.Zero }
-            CanvasPillButton("+", Color.Transparent, fg) { zoom = (zoom * 1.15f).coerceAtMost(4f) }
-            Spacer(Modifier.width(6.dp))
-            CanvasPillButton("撤销", Color.Transparent, if (undoStack.isNotEmpty()) fg else fg.copy(alpha = 0.35f)) {
-                if (undoStack.isNotEmpty()) {
-                    redoStack.add(document)
-                    onDocumentChange(undoStack.removeAt(undoStack.lastIndex))
-                }
-            }
-            CanvasPillButton("重做", Color.Transparent, if (redoStack.isNotEmpty()) fg else fg.copy(alpha = 0.35f)) {
-                if (redoStack.isNotEmpty()) {
-                    undoStack.add(document)
-                    onDocumentChange(redoStack.removeAt(redoStack.lastIndex))
-                }
-            }
-            if (selectedIds.isNotEmpty()) {
-                val selEl = selectedId?.let { id -> document.elements.firstOrNull { it.id == id } }
-                if (selEl != null && selEl.type == "text") {
-                    CanvasPillButton("编辑文字", accent.copy(alpha = 0.14f), accent) {
-                        openTextEditorFor(selEl)
-                    }
-                }
-                val delLabel = if (selectedIds.size > 1) "删除(${selectedIds.size})" else "删除选中"
-                CanvasPillButton(delLabel, Color(0x20E03131), Color(0xFFE03131)) {
-                    val targets = selectedIds
-                    selectedIds = emptySet()
-                    commitDoc(document.copy(elements = document.elements.filterNot { it.id in targets }))
-                }
-            }
         }
     }
 
@@ -1005,29 +1050,27 @@ fun CanvasEditor(
 }
 
 @Composable
-private fun PanelDragGrip(
+private fun CanvasToolbarBtn(
+    icon: String,
+    label: String,
     tint: Color,
-    onDrag: (Offset) -> Unit,
-    onReset: () -> Unit,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
 ) {
-    val curDrag by rememberUpdatedState(onDrag)
-    val curReset by rememberUpdatedState(onReset)
-    Box(
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { curReset() })
-            }
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    curDrag(dragAmount)
-                }
-            }
-            .padding(horizontal = 3.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) accent.copy(alpha = 0.15f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (label.isEmpty()) 6.dp else 7.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        MochiLucideIcon(name = "grip-vertical", size = 14.dp, tint = tint)
+        MochiLucideIcon(name = icon, size = 14.dp, tint = tint)
+        if (label.isNotEmpty()) {
+            BasicText(label, style = TextStyle(fontSize = 12.sp, color = tint.copy(alpha = 0.92f)))
+        }
     }
 }
 
@@ -1186,8 +1229,8 @@ private fun DrawScope.drawExcalidrawElement(
 }
 
 private fun findHitElement(elements: List<ExcalidrawElement>, world: Offset): ExcalidrawElement? {
-    return elements.lastOrNull { el ->
-        if (el.isDeleted) return@lastOrNull false
+    fun hits(el: ExcalidrawElement): Boolean {
+        if (el.isDeleted) return false
         val margin = 14.0
         val (minX, maxX, minY, maxY) = if (el.points.isNotEmpty()) {
             var x0 = el.x; var x1 = el.x; var y0 = el.y; var y1 = el.y
@@ -1210,8 +1253,11 @@ private fun findHitElement(elements: List<ExcalidrawElement>, world: Offset): Ex
                 el.y + maxOf(el.height, 28.0) + margin,
             )
         }
-        world.x in minX..maxX && world.y in minY..maxY
+        return world.x in minX..maxX && world.y in minY..maxY
     }
+    // Check foreground elements (ink strokes, shapes, text) FIRST so background images never steal hits!
+    return elements.lastOrNull { it.type != "image" && hits(it) }
+        ?: elements.lastOrNull { it.type == "image" && hits(it) }
 }
 
 private fun parseHexColor(hex: String): Color {

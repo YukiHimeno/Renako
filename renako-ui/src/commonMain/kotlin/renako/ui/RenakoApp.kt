@@ -152,6 +152,21 @@ private fun MochiTextStyles.withFontFamily(ff: FontFamily): MochiTextStyles =
         footnote = footnote.copy(fontFamily = ff),
     )
 
+private sealed class ExplorerTreeEntry {
+    data class Folder(
+        val path: String,
+        val leafName: String,
+        val depth: Int,
+        val expanded: Boolean,
+        val noteCount: Int,
+    ) : ExplorerTreeEntry()
+
+    data class Note(
+        val item: NoteSummary,
+        val depth: Int,
+    ) : ExplorerTreeEntry()
+}
+
 private fun noteTypeIconName(type: NoteType): String = when (type) {
     NoteType.FOLIO -> "file-text"
     NoteType.CANVAS -> "pen-tool"
@@ -193,6 +208,7 @@ fun RenakoApp(
     }
     val revealState = rememberMochiThemeRevealState()
     var pendingPurgeOrphans by remember { mutableStateOf(false) }
+    var pendingResetApp by remember { mutableStateOf(false) }
     var lightboxBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var lightboxTitle by remember { mutableStateOf("") }
     val lightboxState = rememberMochiLightboxState()
@@ -263,16 +279,23 @@ fun RenakoApp(
                     }
                 }
             }
-            MochiNotificationHost(state = state.notifications)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+            ) {
+                MochiNotificationHost(state = state.notifications)
+            }
         }
 
         FolderNameDialog(
             visible = state.showNewFolderDialog,
-            title = "新建文件夹",
+            title = if (state.newFolderParentPath.isBlank()) "新建文件夹" else "新建子文件夹 (${state.newFolderParentPath})",
             initialName = "",
+            placeholder = "输入文件夹名称（支持多级路径，如 工作/项目A）",
             onDismiss = { state.showNewFolderDialog = false },
             onConfirm = { name ->
-                state.createFolder(name)
+                state.createFolder(name, state.newFolderParentPath)
                 state.showNewFolderDialog = false
             },
         )
@@ -280,11 +303,22 @@ fun RenakoApp(
         FolderNameDialog(
             visible = state.renamingFolder != null,
             title = "重命名文件夹",
-            initialName = state.renamingFolder.orEmpty(),
+            initialName = state.renamingFolder?.substringAfterLast('/').orEmpty(),
+            placeholder = "输入新文件夹名或完整路径",
             onDismiss = { state.renamingFolder = null },
             onConfirm = { newName ->
                 state.renamingFolder?.let { old -> state.renameFolder(old, newName) }
                 state.renamingFolder = null
+            },
+        )
+
+        MoveFolderTargetDialog(
+            folderPath = state.movingFolderPath,
+            existingFolders = state.folders,
+            onDismiss = { state.movingFolderPath = null },
+            onMove = { oldPath, newParent ->
+                state.moveFolder(oldPath, newParent)
+                state.movingFolderPath = null
             },
         )
 
@@ -356,6 +390,7 @@ fun RenakoApp(
             onOpenSyncSettings = { state.showSyncDialog = true },
             onExportVaultZip = { state.exportVaultZip() },
             onPurgeOrphanCas = { pendingPurgeOrphans = true },
+            onResetLocalAppData = { pendingResetApp = true },
             onMcpSettingsChange = { enabled, port -> state.applyMcpServerState(enabled, port) },
             onCheckForUpdates = { state.checkForUpdates(silent = false) },
             onOpenReleaseUrl = { url -> PlatformBridge.openUrl(url) },
@@ -405,6 +440,24 @@ fun RenakoApp(
             ),
         )
 
+        MochiConfirmationDialog(
+            visible = pendingResetApp,
+            onDismissRequest = { pendingResetApp = false },
+            title = "清空本地所有数据并重置应用",
+            message = "此操作将永久删除本机所有笔记、文件夹、CAS 附件、历史版本、同步配置与外观设置，且无法撤销（不会删除已同步的云端文件）。确定要重置吗？",
+            actions = persistentListOf(
+                MochiDialogAction(label = "取消", role = MochiDialogActionRole.Cancel, onClick = { pendingResetApp = false }),
+                MochiDialogAction(
+                    label = "确认重置",
+                    role = MochiDialogActionRole.Destructive,
+                    onClick = {
+                        pendingResetApp = false
+                        state.resetLocalAppData()
+                    },
+                ),
+            ),
+        )
+
         MochiLightbox(
             state = lightboxState,
             content = { _ ->
@@ -442,28 +495,29 @@ private fun ObsidianDesktopWorkspace(
     val inspectorVisible = state.showInspector && allowInspectorByDefault
 
     val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-    val bottomInsets = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val navInsets = WindowInsets.navigationBars
+    val imeInsets = WindowInsets.ime
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.surfaceContainer)
+            .background(colors.surfaceContainerLowest)
             .then(
-                if (applyEdgeToEdgeInsets) {
-                    Modifier
-                        .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                        .windowInsetsPadding(bottomInsets.only(WindowInsetsSides.Bottom))
-                } else Modifier
-            )
-            .background(colors.background),
+                if (applyEdgeToEdgeInsets) Modifier.windowInsetsPadding(imeInsets.only(WindowInsetsSides.Bottom)) else Modifier
+            ),
     ) {
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            // 1. Left Obsidian Icon Ribbon (unified with top bar & sidebar surfaceContainerLow)
+            // 1. Left Obsidian Icon Ribbon (bleeds seamlessly into top status bar & left cutout on Android tablets!)
             Column(
                 modifier = Modifier
-                    .width(46.dp)
                     .fillMaxHeight()
                     .background(colors.surfaceContainerLow)
+                    .then(
+                        if (applyEdgeToEdgeInsets) {
+                            Modifier.windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                        } else Modifier
+                    )
+                    .width(46.dp)
                     .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -497,7 +551,11 @@ private fun ObsidianDesktopWorkspace(
                 Row(modifier = Modifier.fillMaxHeight()) {
                     NoteExplorerColumn(
                         state = state,
-                        modifier = Modifier.width(268.dp).fillMaxHeight().background(colors.surfaceContainerLow),
+                        modifier = Modifier
+                            .width(268.dp)
+                            .fillMaxHeight()
+                            .background(colors.surfaceContainerLow)
+                            .then(if (applyEdgeToEdgeInsets) Modifier.windowInsetsPadding(topInsets.only(WindowInsetsSides.Top)) else Modifier),
                     )
                     Box(Modifier.width(1.dp).fillMaxHeight().background(border))
                 }
@@ -506,12 +564,28 @@ private fun ObsidianDesktopWorkspace(
             // 3. Center Multi-Tab Document Workspace (Inspector demoted inside active note pane!)
             MochiMaterialsScope(MochiMaterials()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight().background(colors.surfaceContainerLowest)) {
-                    ObsidianTabBar(
-                        state = state,
-                        showInspectorToggle = allowInspectorByDefault,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceContainerLow)
+                            .then(
+                                if (applyEdgeToEdgeInsets) {
+                                    Modifier.windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                                } else Modifier
+                            ),
+                    ) {
+                        ObsidianTabBar(
+                            state = state,
+                            showInspectorToggle = allowInspectorByDefault,
+                        )
+                    }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(border))
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(if (applyEdgeToEdgeInsets) Modifier.windowInsetsPadding(topInsets.only(WindowInsetsSides.End)) else Modifier),
+                    ) {
                         ActiveNoteEditorHost(state = state, modifier = Modifier.weight(1f).fillMaxHeight())
                         AnimatedVisibility(
                             visible = inspectorVisible,
@@ -531,32 +605,44 @@ private fun ObsidianDesktopWorkspace(
             }
         }
 
-        // 5. Read-only Bottom Status Bar (no duplicate settings buttons)
+        // 5. Read-only Bottom Status Bar (bleeds seamlessly behind transparent gesture navigation bar on Android!)
         Box(Modifier.fillMaxWidth().height(1.dp).background(border))
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp)
                 .background(colors.surfaceContainerLow)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                .then(
+                    if (applyEdgeToEdgeInsets) {
+                        Modifier
+                            .windowInsetsPadding(navInsets.only(WindowInsetsSides.Bottom))
+                            .windowInsetsPadding(topInsets.only(WindowInsetsSides.Horizontal))
+                    } else Modifier
+                ),
         ) {
-            BasicText(
-                text = state.statusBanner.orEmpty(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant),
-                modifier = Modifier.weight(1f),
-            )
-            CloudSyncStatusPill(
-                status = state.cloudSyncStatus,
-                onClick = { state.syncNow() },
-            )
-            BasicText(
-                text = "笔记 ${state.notes.size}  |  CAS ${state.casBlobCount}",
-                style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                BasicText(
+                    text = state.statusBanner.orEmpty(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant),
+                    modifier = Modifier.weight(1f),
+                )
+                CloudSyncStatusPill(
+                    status = state.cloudSyncStatus,
+                    onClick = { state.syncNow() },
+                )
+                BasicText(
+                    text = "笔记 ${state.notes.size}  |  CAS ${state.casBlobCount}",
+                    style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant),
+                )
+            }
         }
     }
 }
@@ -571,7 +657,7 @@ private fun MobileMochiWorkspace(
     val border = colors.outlineVariant.copy(alpha = 0.55f)
 
     val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-    val bottomInsets = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val imeOrNavBottom = WindowInsets.ime.union(WindowInsets.navigationBars)
 
     MochiSidebarLayout(
         state = sidebarState,
@@ -582,16 +668,18 @@ private fun MobileMochiWorkspace(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.surfaceContainerLow)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Start)),
+                    .windowInsetsPadding(topInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
             )
         },
         content = {
             MochiMaterialsScope(MochiMaterials()) {
+                // Full-bleed edge-to-edge surface: top bar extends behind status bar/cutout,
+                // editor background extends seamlessly behind the transparent gesture nav pill!
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(colors.surfaceContainerLowest)
-                        .windowInsetsPadding(bottomInsets.only(WindowInsetsSides.Bottom)),
+                        .background(colors.surfaceContainerLowest),
                 ) {
                     Column(
                         modifier = Modifier
@@ -602,7 +690,7 @@ private fun MobileMochiWorkspace(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(50.dp)
                                 .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -626,7 +714,8 @@ private fun MobileMochiWorkspace(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .windowInsetsPadding(topInsets.only(WindowInsetsSides.Horizontal)),
+                            .windowInsetsPadding(topInsets.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(imeOrNavBottom.only(WindowInsetsSides.Bottom)),
                     )
                 }
             }
@@ -662,7 +751,33 @@ private fun NoteExplorerColumn(
             ExplorerQuickBtn("pen-tool", "绘板", colors.onSurfaceVariant) { state.quickCreateNote(NoteType.CANVAS) }
             ExplorerQuickBtn("table", "算表", colors.onSurfaceVariant) { state.quickCreateNote(NoteType.GRID) }
             Spacer(Modifier.weight(1f))
-            ExplorerQuickBtn("folder-plus", "目录", colors.primary) { state.showNewFolderDialog = true }
+            ExplorerQuickBtn("folder-plus", "目录", colors.primary) { state.openNewFolderDialog(state.activeFolder) }
+        }
+        if (state.activeFolder.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                MochiLucideIcon(name = "folder-open", size = 12.dp, tint = colors.primary)
+                BasicText(
+                    text = "当前目录：/${state.activeFolder}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MochiTheme.textStyles.labelSmall.copy(color = colors.primary),
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { state.activeFolder = "" }
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    BasicText("根目录", style = MochiTheme.textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
+                }
+            }
         }
 
         val filterOptions = remember { listOf(null, NoteType.FOLIO, NoteType.CANVAS, NoteType.GRID) }
@@ -702,91 +817,146 @@ private fun NoteExplorerColumn(
                 }
             }
 
-            // First-class Collapsible Folder Tree (includes empty folders + right-click context menu!)
-            val notesByFolder = regular.filter { it.meta.folder.isNotBlank() }.groupBy { it.meta.folder }
-            val allFolderNames = (state.folders + notesByFolder.keys).distinct().sorted()
-            val rootNotes = regular.filter { it.meta.folder.isBlank() }
+            // True Multi-Level File-Manager Folder Tree (recursive hierarchy, unlimited nesting depth!)
+            val notesByFolder = regular.filter { it.meta.folder.isNotBlank() }.groupBy { state.repository.normalizeFolderPath(it.meta.folder) }
+            val allFolderSet = linkedSetOf<String>()
+            (state.folders + notesByFolder.keys).forEach { raw ->
+                val clean = state.repository.normalizeFolderPath(raw)
+                if (clean.isNotEmpty()) {
+                    val parts = clean.split('/')
+                    for (depth in 1..parts.size) {
+                        allFolderSet.add(parts.take(depth).joinToString("/"))
+                    }
+                }
+            }
+            val childFoldersByParent = allFolderSet.groupBy { path ->
+                path.substringBeforeLast('/', "")
+            }.mapValues { (_, list) -> list.sortedBy { it.lowercase() } }
 
-            if (allFolderNames.isNotEmpty()) {
-                item { MochiSidebarSectionHeader("文件夹 (${allFolderNames.size})") }
-                allFolderNames.forEach { folderName ->
-                    val folderNotes = notesByFolder[folderName].orEmpty()
-                    val expanded = folderName in state.expandedFolders
-                    val isActiveFolder = state.activeFolder == folderName
-                    item(key = "folder-$folderName") {
-                        val folderMenuItems = remember {
-                            listOf(
-                                MochiItem(label = "在此新建笺纸", icon = { t -> MochiLucideIcon("file-text", size = 14.dp, tint = t) }),
-                                MochiItem(label = "在此新建绘板", icon = { t -> MochiLucideIcon("pen-tool", size = 14.dp, tint = t) }),
-                                MochiItem(label = "在此新建算表", icon = { t -> MochiLucideIcon("table", size = 14.dp, tint = t) }),
-                                MochiItem(label = "重命名文件夹", divider = true, icon = { t -> MochiLucideIcon("pencil", size = 14.dp, tint = t) }),
-                                MochiItem(label = "删除文件夹", destructive = true, icon = { t -> MochiLucideIcon("trash-2", size = 14.dp, tint = t) }),
+            fun countNotesRecursive(folderPath: String): Int {
+                val prefix = "$folderPath/"
+                var sum = notesByFolder[folderPath]?.size ?: 0
+                for ((k, list) in notesByFolder) {
+                    if (k.startsWith(prefix)) sum += list.size
+                }
+                return sum
+            }
+
+            val treeEntries = buildList<ExplorerTreeEntry> {
+                fun walk(parent: String, depth: Int) {
+                    val children = childFoldersByParent[parent].orEmpty()
+                    for (fPath in children) {
+                        val expanded = fPath in state.expandedFolders
+                        add(
+                            ExplorerTreeEntry.Folder(
+                                path = fPath,
+                                leafName = fPath.substringAfterLast('/'),
+                                depth = depth,
+                                expanded = expanded,
+                                noteCount = countNotesRecursive(fPath),
                             )
-                        }
-                        MochiContextMenu(
-                            items = folderMenuItems,
-                            blurBackdrop = state.liquidGlassEnabled,
-                            onItemClick = { idx ->
-                                when (idx) {
-                                    0 -> state.quickCreateNote(NoteType.FOLIO, folderName)
-                                    1 -> state.quickCreateNote(NoteType.CANVAS, folderName)
-                                    2 -> state.quickCreateNote(NoteType.GRID, folderName)
-                                    3 -> state.renamingFolder = folderName
-                                    4 -> state.deleteFolder(folderName)
-                                }
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isActiveFolder) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
-                                    .clickable { state.toggleFolder(folderName) }
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                MochiLucideIcon(
-                                    name = if (expanded) "chevron-down" else "chevron-right",
-                                    size = 13.dp,
-                                    tint = colors.onSurfaceVariant,
-                                )
-                                MochiLucideIcon(
-                                    name = if (expanded) "folder-open" else "folder",
-                                    size = 15.dp,
-                                    tint = colors.primary,
-                                )
-                                BasicText(
-                                    text = "$folderName (${folderNotes.size})",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MochiTheme.textStyles.labelMedium.copy(
-                                        color = colors.onSurface,
-                                        fontWeight = if (isActiveFolder) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                )
+                        )
+                        if (expanded) {
+                            walk(fPath, depth + 1)
+                            notesByFolder[fPath].orEmpty().forEach { noteItem ->
+                                add(ExplorerTreeEntry.Note(item = noteItem, depth = depth + 1))
                             }
                         }
                     }
-                    if (expanded) {
-                        items(folderNotes, key = { "f-${it.meta.id}" }) { item ->
-                            Box(modifier = Modifier.padding(start = 16.dp)) {
-                                NoteExplorerRowWithContextMenu(
-                                    item = item,
-                                    selected = item.meta.id == state.selectedNoteId,
+                }
+                walk("", 0)
+            }
+
+            val rootNotes = regular.filter { it.meta.folder.isBlank() }
+
+            if (allFolderSet.isNotEmpty()) {
+                item { MochiSidebarSectionHeader("文件夹 (${allFolderSet.size})") }
+                treeEntries.forEach { entry ->
+                    when (entry) {
+                        is ExplorerTreeEntry.Folder -> {
+                            val folderPath = entry.path
+                            val isActiveFolder = state.activeFolder == folderPath
+                            item(key = "folder-$folderPath") {
+                                val folderMenuItems = remember {
+                                    listOf(
+                                        MochiItem(label = "在此新建笺纸", icon = { t -> MochiLucideIcon("file-text", size = 14.dp, tint = t) }),
+                                        MochiItem(label = "在此新建绘板", icon = { t -> MochiLucideIcon("pen-tool", size = 14.dp, tint = t) }),
+                                        MochiItem(label = "在此新建算表", icon = { t -> MochiLucideIcon("table", size = 14.dp, tint = t) }),
+                                        MochiItem(label = "新建子文件夹", divider = true, icon = { t -> MochiLucideIcon("folder-plus", size = 14.dp, tint = t) }),
+                                        MochiItem(label = "重命名文件夹", icon = { t -> MochiLucideIcon("pencil", size = 14.dp, tint = t) }),
+                                        MochiItem(label = "移动到其他文件夹", icon = { t -> MochiLucideIcon("folder-input", size = 14.dp, tint = t) }),
+                                        MochiItem(label = "删除文件夹", destructive = true, divider = true, icon = { t -> MochiLucideIcon("trash-2", size = 14.dp, tint = t) }),
+                                    )
+                                }
+                                MochiContextMenu(
+                                    items = folderMenuItems,
                                     blurBackdrop = state.liquidGlassEnabled,
-                                    onSelect = {
-                                        state.selectNote(item.meta.id)
-                                        onNoteClicked()
+                                    onItemClick = { idx ->
+                                        when (idx) {
+                                            0 -> state.quickCreateNote(NoteType.FOLIO, folderPath)
+                                            1 -> state.quickCreateNote(NoteType.CANVAS, folderPath)
+                                            2 -> state.quickCreateNote(NoteType.GRID, folderPath)
+                                            3 -> state.openNewFolderDialog(folderPath)
+                                            4 -> state.renamingFolder = folderPath
+                                            5 -> state.movingFolderPath = folderPath
+                                            6 -> state.deleteFolder(folderPath)
+                                        }
                                     },
-                                    onRename = { state.renamingNoteId = item.meta.id },
-                                    onMoveFolder = { state.movingNoteId = item.meta.id },
-                                    onTogglePin = { state.togglePin(item.meta.id) },
-                                    onExport = { state.exportNote(item.meta.id) },
-                                    onDelete = { state.deleteNote(item.meta.id) },
-                                )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = (8 + entry.depth * 14).dp, end = 8.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isActiveFolder) colors.primary.copy(alpha = 0.10f) else Color.Transparent)
+                                            .clickable { state.toggleFolder(folderPath) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        MochiLucideIcon(
+                                            name = if (entry.expanded) "chevron-down" else "chevron-right",
+                                            size = 13.dp,
+                                            tint = colors.onSurfaceVariant,
+                                        )
+                                        MochiLucideIcon(
+                                            name = if (entry.expanded) "folder-open" else "folder",
+                                            size = 15.dp,
+                                            tint = colors.primary,
+                                        )
+                                        BasicText(
+                                            text = "${entry.leafName} (${entry.noteCount})",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MochiTheme.textStyles.labelMedium.copy(
+                                                color = colors.onSurface,
+                                                fontWeight = if (isActiveFolder) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is ExplorerTreeEntry.Note -> {
+                            val item = entry.item
+                            item(key = "f-${item.meta.id}") {
+                                Box(modifier = Modifier.padding(start = (entry.depth * 14).dp)) {
+                                    NoteExplorerRowWithContextMenu(
+                                        item = item,
+                                        selected = item.meta.id == state.selectedNoteId,
+                                        blurBackdrop = state.liquidGlassEnabled,
+                                        onSelect = {
+                                            state.selectNote(item.meta.id)
+                                            onNoteClicked()
+                                        },
+                                        onRename = { state.renamingNoteId = item.meta.id },
+                                        onMoveFolder = { state.movingNoteId = item.meta.id },
+                                        onTogglePin = { state.togglePin(item.meta.id) },
+                                        onExport = { state.exportNote(item.meta.id) },
+                                        onDelete = { state.deleteNote(item.meta.id) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1031,8 +1201,8 @@ private fun ObsidianRightInspector(
             BasicText("存储：Automerge CRDT", style = textStyles.bodySmall.copy(color = colors.onSurfaceVariant))
         }
 
-        val backlinks = remember(note.meta.id, note.meta.title, state.notes, state.activeFolioMarkdown) {
-            state.findBacklinksFor(note.meta.title)
+        val backlinks = remember(note.meta.id, note.meta.title, state.notes, state.backlinkVersion) {
+            state.findBacklinksFor(note.meta.id, note.meta.title)
         }
         if (backlinks.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1219,6 +1389,9 @@ private fun ActiveNoteEditorHost(
     when (note.meta.type) {
         NoteType.FOLIO -> {
             val contentFontFamily = remember(state.contentFont) { PlatformBridge.resolveFontFamily(state.contentFont) }
+            val noteBacklinks = remember(note.meta.id, note.meta.title, state.notes, state.backlinkVersion) {
+                state.findBacklinksFor(note.meta.id, note.meta.title)
+            }
             FolioEditor(
                 noteId = note.meta.id,
                 markdown = state.activeFolioMarkdown,
@@ -1230,6 +1403,8 @@ private fun ActiveNoteEditorHost(
                 onExportPdf = { state.exportCurrentFolioPdf() },
                 onPasteClipboardImage = { state.pasteClipboardImageIntoCas() },
                 allNotes = state.notes,
+                backlinks = noteBacklinks,
+                onOpenNoteById = { state.selectNote(it) },
                 onResolveEmbedGrid = { id -> state.repository.readGridDocument(id) },
                 onResolveEmbedCanvas = { id -> state.repository.readCanvasDocument(id) },
                 isCompactMobile = isCompactMobile,
@@ -1339,24 +1514,127 @@ private fun MoveFolderDialog(
             MochiDialogTextField(
                 value = folderDraft,
                 onValueChange = { folderDraft = it },
-                placeholder = "输入文件夹名（留空移回根目录）",
+                placeholder = "输入路径（如 工作/项目A，留空移回根目录）",
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (existingFolders.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (folderDraft.isBlank()) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { folderDraft = "" }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    existingFolders.forEach { f ->
-                        MochiChip(
-                            label = f,
-                            selected = folderDraft == f,
-                            onClick = { folderDraft = f },
+                    MochiLucideIcon(name = "home", size = 14.dp, tint = colors.primary)
+                    BasicText("根目录 (/)", style = textStyles.bodySmall.copy(color = colors.onSurface))
+                }
+                existingFolders.sorted().forEach { f ->
+                    val depth = f.count { it == '/' }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (folderDraft == f) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable { folderDraft = f }
+                            .padding(start = (8 + depth * 14).dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MochiLucideIcon(name = "folder", size = 14.dp, tint = colors.primary)
+                        BasicText(
+                            text = f.substringAfterLast('/'),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = textStyles.bodySmall.copy(color = colors.onSurface),
+                            modifier = Modifier.weight(1f),
                         )
+                        if (depth > 0) {
+                            BasicText(f, maxLines = 1, overflow = TextOverflow.Ellipsis, style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
+                        }
                     }
                 }
             }
-            BasicText("提示：输入新名称即可自动创建文件夹", style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
+            BasicText("提示：输入新路径（用 / 分隔）即可自动创建多级文件夹", style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
+        }
+    }
+}
+
+@Composable
+private fun MoveFolderTargetDialog(
+    folderPath: String?,
+    existingFolders: List<String>,
+    onDismiss: () -> Unit,
+    onMove: (String, String) -> Unit,
+) {
+    val colors = MochiTheme.colorScheme
+    val textStyles = MochiTheme.textStyles
+    val currentParent = folderPath?.substringBeforeLast('/', "").orEmpty()
+    var targetParent by remember(folderPath) { mutableStateOf(currentParent) }
+    val validTargets = remember(folderPath, existingFolders) {
+        val src = folderPath ?: return@remember emptyList()
+        existingFolders.filterNot { it == src || it.startsWith("$src/") }.sorted()
+    }
+    MochiDialog(
+        visible = folderPath != null,
+        onDismissRequest = onDismiss,
+        title = "移动文件夹：${folderPath?.substringAfterLast('/').orEmpty()}",
+        actions = persistentListOf(
+            MochiDialogAction(label = "取消", role = MochiDialogActionRole.Cancel, onClick = onDismiss),
+            MochiDialogAction(
+                label = "移动",
+                role = MochiDialogActionRole.Primary,
+                onClick = { folderPath?.let { onMove(it, targetParent) } },
+            ),
+        ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            BasicText("选择目标上级目录：", style = textStyles.labelSmall.copy(color = colors.onSurfaceVariant))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (targetParent.isBlank()) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { targetParent = "" }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MochiLucideIcon(name = "home", size = 14.dp, tint = colors.primary)
+                    BasicText("根目录 (/)", style = textStyles.bodySmall.copy(color = colors.onSurface))
+                }
+                validTargets.forEach { f ->
+                    val depth = f.count { it == '/' }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (targetParent == f) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable { targetParent = f }
+                            .padding(start = (8 + depth * 14).dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MochiLucideIcon(name = "folder", size = 14.dp, tint = colors.primary)
+                        BasicText(f.substringAfterLast('/'), style = textStyles.bodySmall.copy(color = colors.onSurface))
+                    }
+                }
+            }
         }
     }
 }
@@ -1381,6 +1659,7 @@ private fun FolderNameDialog(
     visible: Boolean,
     title: String,
     initialName: String,
+    placeholder: String = "输入文件夹名称（如 工作/项目A）",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -1401,7 +1680,7 @@ private fun FolderNameDialog(
         MochiDialogTextField(
             value = draft,
             onValueChange = { draft = it },
-            placeholder = "输入文件夹名称（如 工作 / 学习）",
+            placeholder = placeholder,
             modifier = Modifier.fillMaxWidth(),
         )
     }

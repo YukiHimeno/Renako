@@ -84,9 +84,7 @@ actual object PlatformBridge {
             if (pageIndex !in 0 until total) return null
             val renderer = PDFRenderer(doc)
             val buffered: BufferedImage = renderer.renderImageWithDPI(pageIndex, dpi, ImageType.RGB)
-            val baos = ByteArrayOutputStream()
-            ImageIO.write(buffered, "png", baos)
-            val bitmap = SkiaImage.makeFromEncoded(baos.toByteArray()).toComposeImageBitmap()
+            val bitmap = buffered.toComposeImageBitmap()
             RenderedPdfPage(
                 bitmap = bitmap,
                 widthPx = buffered.width,

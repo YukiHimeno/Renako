@@ -84,6 +84,8 @@ class RenakoAppState(
 
     var notes by mutableStateOf<List<NoteSummary>>(emptyList())
         private set
+    var backlinkVersion by mutableStateOf(0L)
+        private set
     var folders by mutableStateOf<List<String>>(emptyList())
         private set
     var activeFolder by mutableStateOf("")
@@ -219,7 +221,9 @@ class RenakoAppState(
     var showSettingsDialog by mutableStateOf(false)
     var showSyncDialog by mutableStateOf(false)
     var showNewFolderDialog by mutableStateOf(false)
+    var newFolderParentPath by mutableStateOf("")
     var renamingFolder by mutableStateOf<String?>(null)
+    var movingFolderPath by mutableStateOf<String?>(null)
     var renamingNoteId by mutableStateOf<String?>(null)
 
     // Active note content states
@@ -303,37 +307,95 @@ class RenakoAppState(
         }
     }
 
+    private fun expandPathWithAncestors(path: String) {
+        val clean = repository.normalizeFolderPath(path)
+        if (clean.isEmpty()) return
+        val parts = clean.split('/')
+        val ancestors = (1..parts.size).map { parts.take(it).joinToString("/") }
+        expandedFolders = expandedFolders + ancestors
+    }
+
     fun toggleFolder(folder: String) {
-        activeFolder = if (activeFolder == folder && folder in expandedFolders) "" else folder
+        activeFolder = folder
         expandedFolders = if (folder in expandedFolders) expandedFolders - folder else expandedFolders + folder
     }
 
-    fun createFolder(name: String) {
-        val clean = name.trim().trim('/')
+    fun openNewFolderDialog(parentPath: String = activeFolder) {
+        newFolderParentPath = repository.normalizeFolderPath(parentPath)
+        showNewFolderDialog = true
+    }
+
+    fun createFolder(name: String, parentPath: String = newFolderParentPath) {
+        val cleanName = repository.normalizeFolderPath(name)
+        if (cleanName.isEmpty()) return
+        val cleanParent = repository.normalizeFolderPath(parentPath)
+        val fullPath = if (cleanParent.isEmpty()) cleanName else "$cleanParent/$cleanName"
+        repository.createFolder(fullPath)
+        expandPathWithAncestors(fullPath)
+        activeFolder = fullPath
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun renameFolder(oldPath: String, newNameOrPath: String) {
+        val cleanOld = repository.normalizeFolderPath(oldPath)
+        val input = repository.normalizeFolderPath(newNameOrPath)
+        if (cleanOld.isEmpty() || input.isEmpty()) return
+        // If user entered a simple leaf name (no '/'), preserve the current parent directory
+        val parent = cleanOld.substringBeforeLast('/', "")
+        val targetPath = if ('/' in input || parent.isEmpty()) input else "$parent/$input"
+        if (targetPath == cleanOld || targetPath.startsWith("$cleanOld/")) return
+        flushPendingSave()
+        repository.renameFolder(cleanOld, targetPath)
+        val oldPrefix = "$cleanOld/"
+        if (activeFolder == cleanOld) activeFolder = targetPath
+        else if (activeFolder.startsWith(oldPrefix)) activeFolder = "$targetPath/${activeFolder.removePrefix(oldPrefix)}"
+        expandedFolders = expandedFolders.map { f ->
+            when {
+                f == cleanOld -> targetPath
+                f.startsWith(oldPrefix) -> "$targetPath/${f.removePrefix(oldPrefix)}"
+                else -> f
+            }
+        }.toSet()
+        expandPathWithAncestors(targetPath)
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun moveFolder(oldPath: String, newParentPath: String) {
+        val cleanOld = repository.normalizeFolderPath(oldPath)
+        val cleanParent = repository.normalizeFolderPath(newParentPath)
+        if (cleanOld.isEmpty()) return
+        val leaf = cleanOld.substringAfterLast('/')
+        val targetPath = if (cleanParent.isEmpty()) leaf else "$cleanParent/$leaf"
+        if (targetPath == cleanOld || targetPath.startsWith("$cleanOld/")) return
+        flushPendingSave()
+        repository.moveFolder(cleanOld, cleanParent)
+        val oldPrefix = "$cleanOld/"
+        if (activeFolder == cleanOld) activeFolder = targetPath
+        else if (activeFolder.startsWith(oldPrefix)) activeFolder = "$targetPath/${activeFolder.removePrefix(oldPrefix)}"
+        expandedFolders = expandedFolders.map { f ->
+            when {
+                f == cleanOld -> targetPath
+                f.startsWith(oldPrefix) -> "$targetPath/${f.removePrefix(oldPrefix)}"
+                else -> f
+            }
+        }.toSet()
+        expandPathWithAncestors(targetPath)
+        reloadNotes()
+        markDirtyAndAutoPush(index = true)
+    }
+
+    fun deleteFolder(folderPath: String) {
+        val clean = repository.normalizeFolderPath(folderPath)
         if (clean.isEmpty()) return
-        repository.createFolder(clean)
-        expandedFolders = expandedFolders + clean
-        activeFolder = clean
-        reloadNotes()
-        markDirtyAndAutoPush(index = true)
-    }
-
-    fun renameFolder(oldName: String, newName: String) {
-        val cleanNew = newName.trim().trim('/')
-        if (cleanNew.isEmpty() || cleanNew == oldName) return
         flushPendingSave()
-        repository.renameFolder(oldName, cleanNew)
-        if (activeFolder == oldName) activeFolder = cleanNew
-        if (oldName in expandedFolders) expandedFolders = (expandedFolders - oldName) + cleanNew
-        reloadNotes()
-        markDirtyAndAutoPush(index = true)
-    }
-
-    fun deleteFolder(folderName: String) {
-        flushPendingSave()
-        repository.deleteFolder(folderName)
-        if (activeFolder == folderName) activeFolder = ""
-        expandedFolders = expandedFolders - folderName
+        repository.deleteFolder(clean)
+        val prefix = "$clean/"
+        if (activeFolder == clean || activeFolder.startsWith(prefix)) {
+            activeFolder = clean.substringBeforeLast('/', "")
+        }
+        expandedFolders = expandedFolders.filterNot { it == clean || it.startsWith(prefix) }.toSet()
         reloadNotes()
         markDirtyAndAutoPush(index = true)
     }
@@ -352,9 +414,9 @@ class RenakoAppState(
 
     fun moveNoteToFolder(noteId: String, folder: String) {
         flushPendingSave()
-        val clean = folder.trim().trim('/')
+        val clean = repository.normalizeFolderPath(folder)
         repository.moveNoteToFolder(noteId, clean)
-        if (clean.isNotEmpty()) expandedFolders = expandedFolders + clean
+        if (clean.isNotEmpty()) expandPathWithAncestors(clean)
         reloadNotes()
         markDirtyAndAutoPush(index = true)
     }
@@ -673,6 +735,63 @@ class RenakoAppState(
         }
     }
 
+    fun resetLocalAppData() {
+        scope.launch {
+            autoPushJob?.cancel()
+            autoSyncLoopJob?.cancel()
+            pendingSaveJob?.cancel()
+            pendingSaveAction = null
+            dirtyNoteIds.clear()
+            dirtyIndex.set(false)
+            dirtyBlobs.set(false)
+
+            withContext(Dispatchers.IO) {
+                mcpServer.stop()
+                repository.resetAllLocalData()
+                repository.seedDemoNotesIfEmpty()
+            }
+
+            // Reset all in-memory UI & sync preferences to clean defaults
+            val defaults = UiPrefs()
+            darkMode = defaults.darkMode
+            liquidGlassEnabled = defaults.liquidGlassEnabled
+            scrollEdgeBlurEnabled = defaults.scrollEdgeBlurEnabled
+            showExplorer = defaults.showExplorer
+            showInspector = defaults.showInspector
+            accentColorMode = defaults.accentColorMode
+            customAccentHex = defaults.customAccentHex
+            paletteStyleName = defaults.paletteStyleName
+            pureBlackDark = defaults.pureBlackDark
+            uiFont = defaults.uiFont
+            contentFont = defaults.contentFont
+            mcpEnabled = false
+            mcpPort = defaults.mcpPort
+            mcpRunning = false
+            mcpEndpointUrl = null
+            mcpError = null
+
+            syncConfig = SyncConfig()
+            cloudSyncStatus = CloudSyncStatus.DISABLED
+            lastSyncedEpochMs = null
+            lastSyncError = null
+            consecutiveFailures = 0
+
+            activeFolder = ""
+            searchQuery = ""
+            filterType = null
+            openTabIds = emptyList()
+            selectedNoteId = null
+            notes = repository.listNotes()
+            folders = repository.listFolders()
+            expandedFolders = folders.toSet()
+            refreshCasResources()
+            val initial = notes.firstOrNull { it.meta.type == NoteType.FOLIO } ?: notes.firstOrNull()
+            selectNote(initial?.meta?.id)
+            showSettingsDialog = false
+            notify("已清空本地数据并重置应用")
+        }
+    }
+
     fun openHistoryForCurrentNote() {
         val id = selectedNoteId ?: return
         scope.launch {
@@ -697,17 +816,21 @@ class RenakoAppState(
         }
     }
 
-    fun findBacklinksFor(title: String): List<Pair<NoteSummary, String>> {
-        if (title.isBlank()) return emptyList()
-        val needle = "[[$title"
+    fun findBacklinksFor(targetNoteId: String?, title: String): List<Pair<NoteSummary, String>> {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return emptyList()
+        val wikiRegex = Regex("""!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]""")
         return notes.mapNotNull { n ->
+            if (n.meta.id == targetNoteId) return@mapNotNull null
             if (n.meta.type != NoteType.FOLIO) return@mapNotNull null
             val md = if (n.meta.id == selectedNoteId) activeFolioMarkdown else repository.readFolioContent(n.meta.id)
-            val idx = md.indexOf(needle, ignoreCase = true)
-            if (idx == -1) return@mapNotNull null
+            val match = wikiRegex.findAll(md).firstOrNull { m ->
+                m.groupValues[1].trim().equals(cleanTitle, ignoreCase = true)
+            } ?: return@mapNotNull null
+            val idx = match.range.first
             val lineStart = md.lastIndexOf('\n', idx).let { if (it == -1) 0 else it + 1 }
             val lineEnd = md.indexOf('\n', idx).let { if (it == -1) md.length else it }
-            n to md.substring(lineStart, lineEnd).trim().take(80)
+            n to md.substring(lineStart, lineEnd).trim().take(100)
         }
     }
 
@@ -817,6 +940,7 @@ class RenakoAppState(
             openTabIds = openTabIds + noteId
         }
         loadActiveNoteContent()
+        backlinkVersion++
     }
 
     fun closeTab(noteId: String) {
@@ -840,9 +964,9 @@ class RenakoAppState(
 
     fun createNote(type: NoteType, title: String, folder: String = "") {
         flushPendingSave()
-        val cleanFolder = folder.trim().trim('/')
+        val cleanFolder = repository.normalizeFolderPath(folder)
         val meta = repository.createNote(type, title, cleanFolder)
-        if (cleanFolder.isNotEmpty()) expandedFolders = expandedFolders + cleanFolder
+        if (cleanFolder.isNotEmpty()) expandPathWithAncestors(cleanFolder)
         reloadNotes()
         selectNote(meta.id)
         markDirtyAndAutoPush(noteId = meta.id, index = true)
@@ -1014,12 +1138,27 @@ class RenakoAppState(
         updateGridDocument(activeGridDoc.copy(dataSources = activeGridDoc.dataSources.filterNot { it.id == dsId }))
     }
 
-    fun navigateByWikilink(targetTitle: String) {
+    fun navigateByWikilink(rawTarget: String) {
+        val withoutAlias = rawTarget.substringBefore("|").trim()
+        val heading = if ('#' in withoutAlias) withoutAlias.substringAfter("#").trim() else null
+        val targetTitle = withoutAlias.substringBefore("#").trim()
+        if (targetTitle.isEmpty()) return
+
         val target = notes.firstOrNull { it.meta.title.equals(targetTitle, ignoreCase = true) }
+            ?: notes.firstOrNull {
+                val full = if (it.meta.folder.isBlank()) it.meta.title else "${it.meta.folder}/${it.meta.title}"
+                full.equals(targetTitle, ignoreCase = true)
+            }
         if (target != null) {
             selectNote(target.meta.id)
+            if (!heading.isNullOrBlank() && target.meta.type == NoteType.FOLIO) {
+                val meta = renako.core.folio.ObsidianMarkdownParser.extractMetadata(activeFolioMarkdown)
+                meta.toc.firstOrNull { it.text.equals(heading, ignoreCase = true) }?.let { h ->
+                    jumpToHeadingLine(h.lineIndex)
+                }
+            }
         } else {
-            createNote(NoteType.FOLIO, targetTitle)
+            createNote(NoteType.FOLIO, targetTitle, activeFolder)
         }
     }
 

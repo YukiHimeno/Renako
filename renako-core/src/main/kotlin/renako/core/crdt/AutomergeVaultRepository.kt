@@ -47,6 +47,7 @@ class AutomergeVaultRepository(
 
     private fun ensureIndexInitialized() = synchronized(lock) {
         if (!indexFile.exists()) {
+            crdtDir.mkdirs()
             val doc = Document()
             try {
                 writeAtomic(indexFile, doc.save())
@@ -54,6 +55,18 @@ class AutomergeVaultRepository(
                 doc.free()
             }
         }
+    }
+
+    /**
+     * Permanently deletes ALL local vault data (CRDT notes, index, CAS blobs, history, configs, prefs)
+     * and re-initializes a fresh empty Automerge vault directory.
+     */
+    fun resetAllLocalData() = synchronized(lock) {
+        vaultDir.listFiles()?.forEach { child ->
+            runCatching { child.deleteRecursively() }
+        }
+        notesDir.mkdirs()
+        ensureIndexInitialized()
     }
 
     fun seedDemoNotesIfEmpty() {
@@ -316,9 +329,23 @@ class AutomergeVaultRepository(
         updated
     }
 
+    fun normalizeFolderPath(raw: String): String =
+        raw.replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("/")
+
+    private fun ancestorPaths(path: String): List<String> {
+        val clean = normalizeFolderPath(path)
+        if (clean.isEmpty()) return emptyList()
+        val parts = clean.split('/')
+        return (1..parts.size).map { parts.take(it).joinToString("/") }
+    }
+
     fun moveNoteToFolder(noteId: String, folder: String): NoteMeta? = synchronized(lock) {
         val existing = getNoteMeta(noteId) ?: return null
-        val cleanFolder = folder.trim().trim('/')
+        val cleanFolder = normalizeFolderPath(folder)
         if (cleanFolder.isNotEmpty()) createFolder(cleanFolder)
         val updated = existing.copy(folder = cleanFolder, updatedAt = System.currentTimeMillis())
         upsertIndexMeta(updated)
@@ -335,15 +362,15 @@ class AutomergeVaultRepository(
                     entry.key.startsWith(INDEX_FOLDER_PREFIX) -> {
                         val active = (entry.value as? AmValue.Str)?.value
                         if (active == "1") {
-                            val name = entry.key.removePrefix(INDEX_FOLDER_PREFIX).trim().trim('/')
-                            if (name.isNotEmpty()) set.add(name)
+                            val name = normalizeFolderPath(entry.key.removePrefix(INDEX_FOLDER_PREFIX))
+                            if (name.isNotEmpty()) set.addAll(ancestorPaths(name))
                         }
                     }
                     entry.key.startsWith(INDEX_NOTE_PREFIX) -> {
                         val raw = (entry.value as? AmValue.Str)?.value ?: continue
                         val meta = runCatching { json.decodeFromString<NoteMeta>(raw) }.getOrNull() ?: continue
                         if (!meta.deleted && meta.folder.isNotBlank()) {
-                            set.add(meta.folder.trim().trim('/'))
+                            set.addAll(ancestorPaths(meta.folder))
                         }
                     }
                 }
@@ -353,12 +380,14 @@ class AutomergeVaultRepository(
     }
 
     fun createFolder(folderPath: String) = synchronized(lock) {
-        val clean = folderPath.trim().trim('/')
-        if (clean.isEmpty()) return@synchronized
+        val ancestors = ancestorPaths(folderPath)
+        if (ancestors.isEmpty()) return@synchronized
         ensureIndexInitialized()
         loadDoc(indexFile).useDoc { doc ->
             doc.startTransaction().use { tx ->
-                tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$clean", "1")
+                for (p in ancestors) {
+                    tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$p", "1")
+                }
                 tx.commit()
             }
             writeAtomic(indexFile, doc.save())
@@ -366,21 +395,42 @@ class AutomergeVaultRepository(
     }
 
     fun renameFolder(oldPath: String, newPath: String) = synchronized(lock) {
-        val cleanOld = oldPath.trim().trim('/')
-        val cleanNew = newPath.trim().trim('/')
+        val cleanOld = normalizeFolderPath(oldPath)
+        val cleanNew = normalizeFolderPath(newPath)
         if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return@synchronized
+        // Prevent moving/renaming a folder inside itself
+        if (cleanNew.startsWith("$cleanOld/")) return@synchronized
         ensureIndexInitialized()
         loadDoc(indexFile).useDoc { doc ->
             val entries = doc.mapEntries(ObjectId.ROOT).orElse(emptyArray())
+            val oldPrefix = "$cleanOld/"
             doc.startTransaction().use { tx ->
+                // Register all ancestors of new path
+                for (p in ancestorPaths(cleanNew)) {
+                    tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$p", "1")
+                }
                 tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$cleanOld", "0")
-                tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$cleanNew", "1")
+                // Recursively rename descendant folders
+                for (entry in entries) {
+                    if (!entry.key.startsWith(INDEX_FOLDER_PREFIX)) continue
+                    val active = (entry.value as? AmValue.Str)?.value
+                    if (active != "1") continue
+                    val fPath = normalizeFolderPath(entry.key.removePrefix(INDEX_FOLDER_PREFIX))
+                    if (fPath == cleanOld || fPath.startsWith(oldPrefix)) {
+                        tx.set(ObjectId.ROOT, entry.key, "0")
+                        val remapped = if (fPath == cleanOld) cleanNew else "$cleanNew/${fPath.removePrefix(oldPrefix)}"
+                        tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$remapped", "1")
+                    }
+                }
+                // Recursively update notes inside oldPath or any descendant folder
                 for (entry in entries) {
                     if (!entry.key.startsWith(INDEX_NOTE_PREFIX)) continue
                     val raw = (entry.value as? AmValue.Str)?.value ?: continue
                     val meta = runCatching { json.decodeFromString<NoteMeta>(raw) }.getOrNull() ?: continue
-                    if (meta.folder == cleanOld) {
-                        val updated = meta.copy(folder = cleanNew, updatedAt = System.currentTimeMillis())
+                    val nf = normalizeFolderPath(meta.folder)
+                    if (nf == cleanOld || nf.startsWith(oldPrefix)) {
+                        val remapped = if (nf == cleanOld) cleanNew else "$cleanNew/${nf.removePrefix(oldPrefix)}"
+                        val updated = meta.copy(folder = remapped, updatedAt = System.currentTimeMillis())
                         tx.set(ObjectId.ROOT, entry.key, json.encodeToString(updated))
                     }
                 }
@@ -390,20 +440,40 @@ class AutomergeVaultRepository(
         }
     }
 
+    fun moveFolder(oldPath: String, newParentPath: String) {
+        val cleanOld = normalizeFolderPath(oldPath)
+        val cleanParent = normalizeFolderPath(newParentPath)
+        if (cleanOld.isEmpty()) return
+        val leafName = cleanOld.substringAfterLast('/')
+        val targetPath = if (cleanParent.isEmpty()) leafName else "$cleanParent/$leafName"
+        if (targetPath == cleanOld || targetPath.startsWith("$cleanOld/")) return
+        renameFolder(cleanOld, targetPath)
+    }
+
     fun deleteFolder(folderPath: String) = synchronized(lock) {
-        val clean = folderPath.trim().trim('/')
+        val clean = normalizeFolderPath(folderPath)
         if (clean.isEmpty()) return@synchronized
+        val parentFolder = clean.substringBeforeLast('/', "")
+        val prefix = "$clean/"
         ensureIndexInitialized()
         loadDoc(indexFile).useDoc { doc ->
             val entries = doc.mapEntries(ObjectId.ROOT).orElse(emptyArray())
             doc.startTransaction().use { tx ->
                 tx.set(ObjectId.ROOT, "$INDEX_FOLDER_PREFIX$clean", "0")
                 for (entry in entries) {
+                    if (!entry.key.startsWith(INDEX_FOLDER_PREFIX)) continue
+                    val fPath = normalizeFolderPath(entry.key.removePrefix(INDEX_FOLDER_PREFIX))
+                    if (fPath == clean || fPath.startsWith(prefix)) {
+                        tx.set(ObjectId.ROOT, entry.key, "0")
+                    }
+                }
+                for (entry in entries) {
                     if (!entry.key.startsWith(INDEX_NOTE_PREFIX)) continue
                     val raw = (entry.value as? AmValue.Str)?.value ?: continue
                     val meta = runCatching { json.decodeFromString<NoteMeta>(raw) }.getOrNull() ?: continue
-                    if (meta.folder == clean) {
-                        val updated = meta.copy(folder = "", updatedAt = System.currentTimeMillis())
+                    val nf = normalizeFolderPath(meta.folder)
+                    if (nf == clean || nf.startsWith(prefix)) {
+                        val updated = meta.copy(folder = parentFolder, updatedAt = System.currentTimeMillis())
                         tx.set(ObjectId.ROOT, entry.key, json.encodeToString(updated))
                     }
                 }

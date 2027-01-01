@@ -10,7 +10,7 @@ import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 object RenakoVersion {
-    const val CURRENT: String = "27.1.1.1"
+    const val CURRENT: String = "27.1.1.2"
     const val GITHUB_REPO: String = "YukiHimeno/Renako"
     const val RELEASES_PAGE_URL: String = "https://github.com/$GITHUB_REPO/releases"
 }
